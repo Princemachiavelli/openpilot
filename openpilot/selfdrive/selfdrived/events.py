@@ -625,6 +625,14 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
       Priority.LOW, VisualAlert.none, AudibleAlert.prompt, .1),
   },
 
+  EventName.bsmUnavailable: {
+    ET.WARNING: Alert(
+      "Blindspot Monitor Unavailable",
+      "Check Mirrors Before Changing Lanes",
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.LOW, VisualAlert.none, AudibleAlert.none, .1),
+  },
+
   EventName.laneChange: {
     ET.WARNING: Alert(
       "Changing Lanes",
@@ -1071,6 +1079,13 @@ if HARDWARE.get_device_type() == 'mici':
         "",
         AlertStatus.userPrompt, AlertSize.small,
         Priority.LOW, VisualAlert.none, AudibleAlert.prompt, .1),
+    },
+    EventName.bsmUnavailable: {
+      ET.WARNING: Alert(
+        "Blindspot Unavailable",
+        "Check Mirrors",
+        AlertStatus.userPrompt, AlertSize.mid,
+        Priority.LOW, VisualAlert.none, AudibleAlert.none, .1),
     },
     EventName.steerSaturated: {
       ET.WARNING: Alert(
