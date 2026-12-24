@@ -22,6 +22,12 @@ bool RateKeeper::keepTime() {
   return lagged;
 }
 
+void RateKeeper::nudgePhase(double delta_s) {
+  // Bounded <=5% of interval slew so the 100 Hz control cadence stays smooth while locking phase.
+  const double max_step = interval * 0.05;
+  next_frame_time += std::clamp(delta_s, -max_step, max_step);
+}
+
 bool RateKeeper::monitorTime() {
   ++frame_;
   last_monitor_time = seconds_since_boot();

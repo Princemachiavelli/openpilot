@@ -1,9 +1,11 @@
 #include "selfdrive/pandad/pandad.h"
 
+#include <algorithm>
 #include <array>
 #include <bitset>
 #include <cassert>
 #include <cerrno>
+#include <cmath>
 #include <memory>
 #include <thread>
 #include <utility>
@@ -345,14 +347,29 @@ void pandad_run(Panda *panda) {
 
   RateKeeper rk("pandad", 100);
   SubMaster sm({"selfdriveState", "deviceState"});
+  SubMaster model_sm({"modelV2"});
   PubMaster pm({"can", "pandaStates", "peripheralState"});
   PandaSafety panda_safety(panda);
   bool engaged = false;
   bool is_onroad = false;
+  constexpr double kModelTargetOffsetS = 0.0015;  // fire ~1.5 ms after modelV2 so plannerd finishes longitudinalPlan
+  constexpr double kCtrlPeriodS = 0.01;
 
   // Main loop: receive CAN first, then process lower priority panda and peripheral state.
   while (!do_exit) {
     can_recv(panda, &pm);
+
+    // Soft-PLL phase alignment of the 100 Hz control tick to 20 Hz modelV2 arrival.
+    model_sm.update(0);
+    if (is_onroad && model_sm.updated("modelV2")) {
+      const double now_s = seconds_since_boot();
+      const double model_s = model_sm["modelV2"].getLogMonoTime() * 1e-9;
+      const double age_s = now_s - model_s;
+      if (age_s >= 0.0 && age_s < 0.05) {
+        const double phase_err = std::remainder(age_s - kModelTargetOffsetS, kCtrlPeriodS);
+        rk.nudgePhase(-phase_err);
+      }
+    }
 
     // Process peripheral state at 20 Hz
     if (rk.frame() % 5 == 0) {

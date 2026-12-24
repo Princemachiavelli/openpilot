@@ -9,6 +9,7 @@ public:
   ~RateKeeper() {}
   bool keepTime();
   bool monitorTime();
+  void nudgePhase(double delta_s);
   inline uint64_t frame() const { return frame_; }
   inline double remaining() const { return remaining_; }
 
