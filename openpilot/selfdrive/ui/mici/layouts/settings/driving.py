@@ -31,6 +31,18 @@ class DrivingLayoutMici(NavScroller):
       ui_state.CP.brand == "subaru" and not ui_state.has_longitudinal_control and
       bool(ui_state.CP.safetyConfigs) and bool(ui_state.CP.safetyConfigs[0].safetyParam & 32)
     ))
+    self._early_e2e_nav_toggle = BigParamControl("early e2e turns", "EarlyE2ENavEnabled", toggle_callback=restart_needed_callback,
+                                                 description="Keep MADS steering live through low-speed turns and feed nav/blinker turn desires to the model.")
+    self._early_e2e_nav_toggle.set_visible(lambda: ui_state.CP is None or (
+      ui_state.CP.brand == "subaru" and not ui_state.has_longitudinal_control and
+      bool(ui_state.CP.safetyConfigs) and bool(ui_state.CP.safetyConfigs[0].safetyParam & 32)
+    ))
+    self._confirm_nav_turns_toggle = BigParamControl("confirm nav turns", "EarlyE2EConfirmTurns", toggle_callback=restart_needed_callback,
+                                                     description="Require matching turn signal before firing 90-degree nav turns (highway forks/exits stay automatic).")
+    self._confirm_nav_turns_toggle.set_visible(lambda: ui_state.CP is None or (
+      ui_state.CP.brand == "subaru" and not ui_state.has_longitudinal_control and
+      bool(ui_state.CP.safetyConfigs) and bool(ui_state.CP.safetyConfigs[0].safetyParam & 32)
+    ))
     enable_openpilot = BigParamControl("enable openpilot", "OpenpilotEnabledToggle", toggle_callback=restart_needed_callback,
                                        description="Enable to use openpilot driver assistance.\n" +
                                                    "Disable to use your car's stock driver assistance.")
@@ -39,6 +51,8 @@ class DrivingLayoutMici(NavScroller):
       self._personality_toggle,
       self._initial_cruise_speed,
       self._always_on_lateral_toggle,
+      self._early_e2e_nav_toggle,
+      self._confirm_nav_turns_toggle,
       always_on_dm_toggle,
       ldw_toggle,
       enable_openpilot,
@@ -47,12 +61,16 @@ class DrivingLayoutMici(NavScroller):
     # Toggle lists
     self._refresh_toggles = (
       ("AlwaysOnLateral", self._always_on_lateral_toggle),
+      ("EarlyE2ENavEnabled", self._early_e2e_nav_toggle),
+      ("EarlyE2EConfirmTurns", self._confirm_nav_turns_toggle),
       ("IsLdwEnabled", ldw_toggle),
       ("AlwaysOnDM", always_on_dm_toggle),
       ("OpenpilotEnabledToggle", enable_openpilot),
     )
 
     self._always_on_lateral_toggle.set_enabled(lambda: not ui_state.engaged)
+    self._early_e2e_nav_toggle.set_enabled(lambda: not ui_state.engaged)
+    self._confirm_nav_turns_toggle.set_enabled(lambda: not ui_state.engaged)
     enable_openpilot.set_enabled(lambda: not ui_state.engaged)
     always_on_dm_toggle.set_enabled(not ui_state.params.get_bool("AlwaysOnDMLock"))
 

@@ -5,6 +5,7 @@ import numpy as np
 import requests
 
 import openpilot.cereal.messaging as messaging
+from openpilot.cereal import log
 from openpilot.common.api import API_HOST, Api
 from openpilot.common.params import Params
 from openpilot.common.realtime import Ratekeeper
@@ -19,6 +20,21 @@ ROUTE_RESEND_PERIOD = 10  # updates (seconds); a restarted mapsd gets the route 
 RECOMPUTE_HOLD = 10  # updates (seconds) between route requests
 
 
+LANE_DIRECTIONS = {
+  'left': 'left',
+  'sharp left': 'left',
+  'right': 'right',
+  'sharp right': 'right',
+  'slight left': 'slightLeft',
+  'slight right': 'slightRight',
+  'straight': 'straight',
+}
+
+
+def _parse_lane_direction(name: str | None) -> str:
+  return LANE_DIRECTIONS.get((name or '').strip().lower(), 'none')
+
+
 def set_banner(instruction, banners, distance_to_maneuver):
   """Fill the banner fields from the banner to show now: the last one still ahead of the ego, else the first."""
   if not banners:
@@ -31,6 +47,25 @@ def set_banner(instruction, banners, distance_to_maneuver):
   instruction.maneuverModifier = primary.get('modifier') or ''
   if banner.get('secondary') is not None:
     instruction.maneuverSecondaryText = banner['secondary']['text']
+
+  # Populate lane guidance from Mapbox banner components (sub preferred, primary fallback)
+  lane_components = []
+  for section_key in ('sub', 'primary'):
+    section = banner.get(section_key)
+    if isinstance(section, dict):
+      comps = [c for c in (section.get('components') or []) if isinstance(c, dict) and c.get('type') == 'lane']
+      if comps:
+        lane_components = comps
+        break
+  if lane_components:
+    lanes = []
+    for comp in lane_components:
+      lane = log.NavInstruction.Lane.new_message()
+      lane.active = bool(comp.get('active', False))
+      lane.activeDirection = _parse_lane_direction(comp.get('active_direction'))
+      lane.directions = [_parse_lane_direction(d) for d in (comp.get('directions') or [])]
+      lanes.append(lane)
+    instruction.lanes = lanes
 
 
 class RouteEngine:
@@ -95,6 +130,7 @@ class RouteEngine:
   def calculate_route(self, destination):
     assert self.last_position is not None
     cloudlog.warning(f"Calculating route {self.last_position} -> {destination}")
+    prev_destination = self.nav_destination
     self.nav_destination = destination
 
     lang = self.params.get('LanguageSetting')
@@ -136,7 +172,10 @@ class RouteEngine:
 
     except requests.exceptions.RequestException:
       cloudlog.exception("failed to get route")
-      self.clear_route()
+      # Preserve an already-loaded route for the same destination during transient LTE dropouts
+      # so E2E nav stays alive and retries cleanly on the next RECOMPUTE_HOLD window.
+      if self.route is None or prev_destination != destination:
+        self.clear_route()
 
   def send_instruction(self):
     msg = messaging.new_message('navInstruction', valid=True)
@@ -204,6 +243,13 @@ class RouteEngine:
 
     # TODO: Check for going wrong way in segment
     if along_path(self.route_geometry[self.step_idx], self.last_position)[1] > REROUTE_DISTANCE:
+      # Before hitting Mapbox over LTE, check if ego has already advanced onto an upcoming step
+      # (common on short freeway interchange ramps or fast turns without needing a reroute).
+      for next_idx in range(self.step_idx + 1, min(len(self.route_geometry), self.step_idx + 4)):
+        if along_path(self.route_geometry[next_idx], self.last_position)[1] <= REROUTE_DISTANCE:
+          self.step_idx = next_idx
+          self.reroute_counter = 0
+          return False
       self.reroute_counter += 1
     else:
       self.reroute_counter = 0

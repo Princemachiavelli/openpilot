@@ -349,11 +349,12 @@ class TestRouteEngine(unittest.TestCase):
   def test_failed_request_clears_route(self):
     self.load_route()
     self.response.raise_for_status.side_effect = requests.HTTPError('test failure')
+    prev_route = self.engine.route
     self.load_route()
-    self.assertIsNone(self.engine.route)
-    self.assertEqual(len(self.last_message('navRoute').navRoute.coordinates), 0)
+    # Transient LTE/Mapbox request failures preserve an already-active route instead of dropping E2E nav
+    self.assertIs(self.engine.route, prev_route)
     self.engine.send_instruction()
-    self.assertFalse(self.last_message('navInstruction').valid)
+    self.assertTrue(self.last_message('navInstruction').valid)
 
   def test_gps_source(self):
     fixes = {'gpsLocation': SimpleNamespace(hasFix=True, latitude=1, longitude=1, bearingDeg=180),

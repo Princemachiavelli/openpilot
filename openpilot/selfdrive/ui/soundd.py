@@ -6,6 +6,8 @@ import wave
 
 from openpilot.cereal import log, messaging
 from openpilot.common.basedir import BASEDIR
+from openpilot.common.params import Params
+from openpilot.selfdrive.controls.lib.desire_helper import advise_lane_prep, has_active_nav_route
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import Ratekeeper
 from openpilot.common.utils import retry
@@ -87,6 +89,12 @@ class Soundd:
 
     self.selfdrive_timeout_alert = False
     self.pending_stop = False
+    self.params = Params()
+    self.early_e2e_nav = self.params.get_bool("EarlyE2ENavEnabled")
+    self._e2e_param_check_t = 0.0
+    self._lane_prep_cand = ""
+    self._lane_prep_cand_since = 0.0
+    self._lane_prep_chimed_step: tuple[str, str, str] | None = None
 
     self.spl_filter_weighted = FirstOrderFilter(0, 2.5, FILTER_DT, initialized=False)
 
@@ -167,6 +175,51 @@ class Soundd:
       self.update_alert(AudibleAlert.none)
       self.selfdrive_timeout_alert = False
 
+    self._check_lane_prep_chime(sm)
+
+  def _check_lane_prep_chime(self, sm):
+    now = time.monotonic()
+    if now - self._e2e_param_check_t >= 3.0:
+      self.early_e2e_nav = self.params.get_bool("EarlyE2ENavEnabled")
+      self._e2e_param_check_t = now
+    if not self.early_e2e_nav:
+      self._lane_prep_cand = ""
+      self._lane_prep_chimed_step = None
+      return
+    if not (sm.valid['navInstruction'] and sm.alive['navInstruction'] and
+            sm.seen['modelV2'] and sm.seen['carState'] and sm.seen['carControl']):
+      self._lane_prep_cand = ""
+      return
+    ni = sm['navInstruction']
+    if not has_active_nav_route(ni):
+      self._lane_prep_cand = ""
+      self._lane_prep_chimed_step = None
+      return
+    step_key = (
+      (ni.maneuverType or "").strip().lower(),
+      (ni.maneuverModifier or "").strip().lower(),
+      (ni.maneuverPrimaryText or "").strip().lower(),
+    )
+    if self._lane_prep_chimed_step is not None and self._lane_prep_chimed_step != step_key:
+      self._lane_prep_chimed_step = None
+    if not sm['carControl'].latActive:
+      self._lane_prep_cand = ""
+      return
+    side, _ = advise_lane_prep(ni, sm['modelV2'], sm['carState'])
+    if not side:
+      self._lane_prep_cand = ""
+      return
+    if side != self._lane_prep_cand:
+      self._lane_prep_cand = side
+      self._lane_prep_cand_since = now
+      return
+    if (now - self._lane_prep_cand_since >= 0.7 and
+        self._lane_prep_chimed_step != step_key and
+        self.current_alert == AudibleAlert.none and
+        sm['selfdriveState'].alertSound.raw == AudibleAlert.none):
+      self._lane_prep_chimed_step = step_key
+      self.update_alert(AudibleAlert.preAlert)
+
   def calculate_volume(self, weighted_db):
     volume = ((weighted_db - AMBIENT_DB) / DB_SCALE) * (MAX_VOLUME - MIN_VOLUME) + MIN_VOLUME
     return math.pow(VOLUME_BASE, (np.clip(volume, MIN_VOLUME, MAX_VOLUME) - 1))
@@ -183,7 +236,7 @@ class Soundd:
     import sounddevice as sd
     micd.patch_sounddevice(sd)
 
-    sm = messaging.SubMaster(['selfdriveState', 'soundPressure'])
+    sm = messaging.SubMaster(['selfdriveState', 'soundPressure', 'navInstruction', 'modelV2', 'carState', 'carControl'])
 
     with self.get_stream(sd) as stream:
       rk = Ratekeeper(20)

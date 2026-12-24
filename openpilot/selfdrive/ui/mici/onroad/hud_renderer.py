@@ -1,8 +1,18 @@
 import math
+import time
 import numpy as np
 import raylib_nb as rl
 from dataclasses import dataclass
+from openpilot.cereal import log
 from openpilot.common.constants import CV
+from openpilot.selfdrive.controls.lib.desire_helper import (
+  BLINKER_TURN_MAX_SPEED,
+  NAV_TURN_MODS,
+  NAV_TURN_TYPES,
+  advise_lane_prep,
+  classify_nav_maneuver,
+  has_active_nav_route,
+)
 from openpilot.selfdrive.ui.mici.onroad import DIMMED_ICON_ALPHA, glow_highlight_texture
 from openpilot.selfdrive.ui.mici.onroad.confidence_ball import SHADOW_ALPHA, SHADOW_OFFSET, SHADOW_SIGMA
 from openpilot.selfdrive.ui.mici.onroad.status import StatusFade, lerp_color
@@ -103,6 +113,13 @@ class HudRenderer(Widget):
     self._mapd_next_limit_dist: float = 0.0
     self._mapd_curve_speed: float = 0.0
     self._mapd_road_name: str = ''
+    self._early_e2e_nav: bool = False
+    self._confirm_nav_turns: bool = False
+    self._e2e_param_frame: int = -1
+    self._lane_prep_side: str = ""
+    self._lane_prep_cand: str = ""
+    self._lane_prep_cand_since: float = 0.0
+    self._lane_prep_clear_since: float = 0.0
 
     self._can_draw_top_icons = True
     self._show_wheel_critical = False
@@ -214,6 +231,7 @@ class HudRenderer(Widget):
 
     self._draw_mapd_hud(rect)
     self._draw_mads_badge(rect)
+    self._draw_e2e_badge(rect)
     self._draw_model_source(rect)
 
   def render_steering_wheel(self, rect: rl.Rectangle) -> None:
@@ -376,5 +394,108 @@ class HudRenderer(Widget):
     pw, ph = sz.x + 16, 26
     px = rect.x + 14
     py = rect.y + rect.height - ph - 12
+    rl.draw_rectangle_rounded(rl.Rectangle(px, py, pw, ph), 0.45, 8, bg)
+    rl.draw_text_ex(self._font_semi_bold, label, rl.Vector2(px + 8, py + 5), 16, 0, fg)
+
+  def _draw_e2e_badge(self, rect: rl.Rectangle) -> None:
+    sm = ui_state.sm
+    if self._e2e_param_frame < 0 or sm.frame - self._e2e_param_frame >= 60:
+      self._early_e2e_nav = ui_state.params.get_bool("EarlyE2ENavEnabled")
+      self._confirm_nav_turns = ui_state.params.get_bool("EarlyE2EConfirmTurns")
+      self._e2e_param_frame = sm.frame
+    if not self._early_e2e_nav:
+      return
+    label = "E2E"
+    bg = rl.Color(30, 85, 130, 200)
+    fg = rl.Color(235, 245, 255, 235)
+    lat_active = ui_state.received_since_started("carControl") and bool(sm["carControl"].latActive)
+    if lat_active and ui_state.received_since_started("modelV2"):
+      ds = sm["modelV2"].meta.desireState
+      turn_l = len(ds) > int(log.Desire.turnLeft) and ds[int(log.Desire.turnLeft)] >= 0.1
+      turn_r = len(ds) > int(log.Desire.turnRight) and ds[int(log.Desire.turnRight)] >= 0.1
+      keep_l = len(ds) > int(log.Desire.keepLeft) and ds[int(log.Desire.keepLeft)] >= 0.1
+      keep_r = len(ds) > int(log.Desire.keepRight) and ds[int(log.Desire.keepRight)] >= 0.1
+      if turn_l:
+        label = "TURN L"
+        bg = rl.Color(25, 165, 70, 225)
+      elif turn_r:
+        label = "TURN R"
+        bg = rl.Color(25, 165, 70, 225)
+      elif keep_l:
+        label = "KEEP L"
+        bg = rl.Color(20, 150, 120, 225)
+      elif keep_r:
+        label = "KEEP R"
+        bg = rl.Color(20, 150, 120, 225)
+      elif ui_state.received_since_started("carState"):
+        cs = sm["carState"]
+        nav_valid = sm.valid["navInstruction"] and sm.alive["navInstruction"]
+        ni = sm["navInstruction"] if nav_valid else None
+        if has_active_nav_route(ni):
+          nav_desire, is_turn = classify_nav_maneuver(ni.maneuverType, ni.maneuverModifier, ni.maneuverDistance, cs.vEgo)
+          dist_m = max(0.0, float(ni.maneuverDistance))
+          if ui_state.is_metric:
+            dist_str = f"{round(dist_m / 50) * 50}m" if dist_m >= 200.0 else f"{round(dist_m)}m"
+          else:
+            dist_ft = dist_m * CV.METER_TO_FOOT
+            dist_str = f"{dist_m * CV.METER_TO_MILE:.1f}mi" if dist_ft >= 1000.0 else f"{round(dist_ft / 10) * 10}ft"
+          if nav_desire != log.Desire.none:
+            self._lane_prep_side = ""
+            self._lane_prep_cand = ""
+            side = "L" if nav_desire in (log.Desire.turnLeft, log.Desire.keepLeft) else "R"
+            matching = (side == "L" and cs.leftBlinker and not cs.rightBlinker) or \
+                       (side == "R" and cs.rightBlinker and not cs.leftBlinker)
+            prefix = "SIG" if (is_turn and self._confirm_nav_turns and not matching) else ("NAV" if is_turn else "KEEP")
+            label = f"{prefix} {side} {dist_str}"
+            bg = rl.Color(225, 150, 20, 225) if is_turn else rl.Color(20, 130, 150, 220)
+            fg = rl.Color(20, 20, 20, 255) if is_turn else rl.Color(240, 250, 255, 240)
+          elif (cs.leftBlinker != cs.rightBlinker) and cs.vEgo < 20.0 * CV.MPH_TO_MS and 0.0 < dist_m < 400.0:
+            self._lane_prep_side = ""
+            self._lane_prep_cand = ""
+            mtype = (ni.maneuverType or "").strip().lower()
+            mmod = (ni.maneuverModifier or "").strip().lower()
+            if mtype in NAV_TURN_TYPES and mmod in NAV_TURN_MODS:
+              wants_left = "left" in mmod
+              if (wants_left and cs.leftBlinker) or ((not wants_left) and cs.rightBlinker):
+                label = f"WAIT {'L' if wants_left else 'R'} {dist_str}"
+                bg = rl.Color(45, 110, 165, 220)
+                fg = rl.Color(240, 248, 255, 245)
+          else:
+            now = time.monotonic()
+            raw_side, _ = advise_lane_prep(ni, sm["modelV2"], cs)
+            if raw_side:
+              self._lane_prep_clear_since = 0.0
+              if raw_side != self._lane_prep_cand:
+                self._lane_prep_cand = raw_side
+                self._lane_prep_cand_since = now
+              elif now - self._lane_prep_cand_since >= 0.7:
+                self._lane_prep_side = raw_side
+            else:
+              self._lane_prep_cand = ""
+              if cs.leftBlinker != cs.rightBlinker:
+                self._lane_prep_side = ""
+              elif self._lane_prep_side:
+                if self._lane_prep_clear_since == 0.0:
+                  self._lane_prep_clear_since = now
+                elif now - self._lane_prep_clear_since >= 0.5:
+                  self._lane_prep_side = ""
+                  self._lane_prep_clear_since = 0.0
+            if self._lane_prep_side:
+              label = f"MOVE {self._lane_prep_side} {dist_str}"
+              bg = rl.Color(65, 115, 185, 225)
+              fg = rl.Color(245, 250, 255, 250)
+        elif (cs.leftBlinker != cs.rightBlinker) and cs.vEgo < BLINKER_TURN_MAX_SPEED:
+          self._lane_prep_side = ""
+          self._lane_prep_cand = ""
+          label = "ARM L" if cs.leftBlinker else "ARM R"
+          bg = rl.Color(225, 150, 20, 225)
+          fg = rl.Color(20, 20, 20, 255)
+        else:
+          self._lane_prep_side = ""
+          self._lane_prep_cand = ""
+    sz = measure_text_cached(self._font_semi_bold, label, 16)
+    pw, ph = sz.x + 16, 26
+    px = rect.x + 14
+    py = rect.y + rect.height - (ph * 2) - 18
     rl.draw_rectangle_rounded(rl.Rectangle(px, py, pw, ph), 0.45, 8, bg)
     rl.draw_text_ex(self._font_semi_bold, label, rl.Vector2(px + 8, py + 5), 16, 0, fg)
