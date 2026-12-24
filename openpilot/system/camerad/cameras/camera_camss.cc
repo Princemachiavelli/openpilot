@@ -1111,7 +1111,10 @@ public:
     }
 
     pipeline = ActivePipeline::CPU_NEON;
-    if (mode != CamssMode::CPU && spec.is_os04c10 &&
+    // Keep cabin camera (Cam 2, IFE_LITE RDI-only) off Adreno 630 in PIX/AUTO mode so
+    // modeld gets uncontended GPU time; NEON runs on ~94%-idle Gold Core 6.
+    const bool cabin_prefer_cpu = (cc.camera_num == 2 && mode != CamssMode::GPU && !getenv("CAMSS_CABIN_GPU"));
+    if (mode != CamssMode::CPU && !cabin_prefer_cpu && spec.is_os04c10 &&
         GpuIsp::supports_geometry(spec.raw_width, spec.raw_height, raw_bytesperline,
                                   out_w, out_h, y_stride, uv_offset)) {
       GpuIsp *isp = get_gpu_isp ? get_gpu_isp() : nullptr;
@@ -1447,8 +1450,8 @@ public:
   void worker_loop(std::atomic<uint64_t> &base_sof_ns) {
     util::set_thread_name(util::string_format("camss-%d", cc.camera_num).c_str());
     // Move lightweight V4L2 poll threads (HW PIX, GPU ISP, and Cam 2 fallback) off Gold
-    // cores 5-6 onto Silver cores 0-3 while keeping SCHED_FIFO 54 inherited from main().
-    if (pipeline == ActivePipeline::HW_PIX || pipeline == ActivePipeline::GPU_ISP || cc.camera_num == 2) {
+    // cores 5-6 onto Silver cores 0-3; keep CPU NEON debayer on its dedicated Gold worker_core (Cam 2 -> Core 6).
+    if (pipeline == ActivePipeline::HW_PIX || pipeline == ActivePipeline::GPU_ISP) {
       util::set_core_affinity({0, 1, 2, 3});
     } else {
       util::set_core_affinity({cc.worker_core});
