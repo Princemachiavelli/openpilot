@@ -33,7 +33,17 @@ MADS_OVERRIDE_TORQUE = 150.0
 MADS_OVERRIDE_ANGLE_DEG = 10.0
 MADS_OVERRIDE_BLINKER_ANGLE_DEG = 16.0
 MADS_OVERRIDE_FRAMES = 15
+MADS_ASSIST_OVERRIDE_ANGLE_DEG = 15.0
+MADS_ASSIST_OVERRIDE_FRAMES = 20
+MADS_EPS_STALL_ANGLE_DEG = 25.0
+MADS_EPS_STALL_FRAMES = 40
 MADS_MAX_ANGLE_PAUSE_DEG = 180.0
+MADS_E2E_MAX_ANGLE_PAUSE_DEG = 360.0
+MADS_E2E_STOP_SPEED_MS = 0.35
+MADS_E2E_RESUME_SPEED_MS = 0.4
+MADS_E2E_FAST_RESUME_FRAMES = 10
+MADS_E2E_RESUME_MAX_ERR_DEG = 15.0
+MADS_E2E_STALE_TURN_PROB = 0.25
 MADS_RESUME_MAX_ANGLE_DEG = 60.0
 MADS_RESUME_MAX_RATE_DEG = 40.0
 MADS_RESUME_FRAMES = 50
@@ -59,6 +69,10 @@ class Controls:
     self.mads_lat_paused = False
     self.mads_resume_frames = 0
     self.mads_override_frames = 0
+    self.mads_assist_override_frames = 0
+    self.mads_stall_frames = 0
+    self.mads_override_latched = False
+    self.early_e2e_nav = self.params.get_bool("EarlyE2ENavEnabled")
 
     self.pose_calibrator = PoseCalibrator()
     self.calibrated_pose: Pose | None = None
@@ -114,11 +128,23 @@ class Controls:
                    (not standstill or self.CP.steerAtStandstill)
     if self.CP.alternativeExperience & 4:
       blinker_on = CS.leftBlinker != CS.rightBlinker
-      low_speed_blinker = blinker_on and CS.vEgo < MADS_LOW_SPEED_BLINKER_MPH * CV.MPH_TO_MS
+      low_speed_blinker = (not self.early_e2e_nav) and blinker_on and CS.vEgo < MADS_LOW_SPEED_BLINKER_MPH * CV.MPH_TO_MS
       panda_controls_allowed = any(ps.controlsAllowed for ps in self.sm['pandaStates'])
-      # Detect bona-fide driver-vs-openpilot angle fights (opposing torque + angle divergence
-      # for >= 0.15s) while allowing wider angle margin during blinker lane changes/merges.
+      turn_prob = 0.0
+      if self.sm.seen['modelV2']:
+        ds = model_v2.meta.desireState
+        turn_prob = max(
+          ds[int(log.Desire.turnLeft)] if len(ds) > int(log.Desire.turnLeft) else 0.0,
+          ds[int(log.Desire.turnRight)] if len(ds) > int(log.Desire.turnRight) else 0.0,
+        )
+      e2e_turn_active = self.early_e2e_nav and (
+        turn_prob >= MADS_E2E_STALE_TURN_PROB or (blinker_on and CS.vEgo < MADS_LOW_SPEED_BLINKER_MPH * CV.MPH_TO_MS)
+      )
+      # Detect driver-vs-openpilot angle fights, heavy driver assist overrides, and non-turn
+      # EPS tracking stalls before Subaru's EPS rack watchdog can latch permanent Steer_Error_1.
       opposing_override = False
+      assist_override = False
+      eps_stall = False
       if (CC.latActive and not self.mads_lat_paused and panda_controls_allowed and
           self.CP.steerControlType == car.CarParams.SteerControlType.angle and
           self.sm.seen['carOutput']):
@@ -129,31 +155,64 @@ class Controls:
         else:
           self.mads_override_frames = 0
         opposing_override = self.mads_override_frames >= MADS_OVERRIDE_FRAMES
+        if CS.steeringPressed and abs(CS.steeringTorque) > MADS_OVERRIDE_TORQUE and abs(angle_err) > MADS_ASSIST_OVERRIDE_ANGLE_DEG:
+          self.mads_assist_override_frames += 1
+        else:
+          self.mads_assist_override_frames = 0
+        assist_override = self.mads_assist_override_frames >= MADS_ASSIST_OVERRIDE_FRAMES
+        if (not e2e_turn_active) and abs(angle_err) > MADS_EPS_STALL_ANGLE_DEG:
+          self.mads_stall_frames += 1
+        else:
+          self.mads_stall_frames = 0
+        eps_stall = self.mads_stall_frames >= MADS_EPS_STALL_FRAMES
       else:
         self.mads_override_frames = 0
-      # Latch MADS pause with 0.5s hysteresis so CC.latActive never chatters faster than
+        self.mads_assist_override_frames = 0
+        self.mads_stall_frames = 0
+      # Latch MADS pause with hysteresis so CC.latActive never chatters faster than
       # panda's 0.144s min_valid_request_rt_interval or re-engages mid-turn/mid-unwind.
-      enter_pause = (
-        low_speed_blinker or
-        opposing_override or
-        (abs(CS.steeringAngleDeg) > MADS_MAX_ANGLE_PAUSE_DEG) or
-        (not CS.cruiseState.enabled and CS.vEgo < 1.5)
+      max_angle_pause = MADS_E2E_MAX_ANGLE_PAUSE_DEG if e2e_turn_active else MADS_MAX_ANGLE_PAUSE_DEG
+      excess_angle = abs(CS.steeringAngleDeg) > max_angle_pause
+      low_speed_pause = (
+        (not CS.cruiseState.enabled and (CS.standstill or CS.vEgo < MADS_E2E_STOP_SPEED_MS))
+        if self.early_e2e_nav
+        else (not CS.cruiseState.enabled and CS.vEgo < 1.5)
       )
+      enter_pause = low_speed_blinker or opposing_override or assist_override or eps_stall or excess_angle or low_speed_pause
       if not CC.latActive or not panda_controls_allowed or enter_pause:
         self.mads_lat_paused = True
         self.mads_resume_frames = 0
         self.mads_override_frames = 0
+        self.mads_assist_override_frames = 0
+        self.mads_stall_frames = 0
+        if opposing_override or assist_override or eps_stall or excess_angle:
+          self.mads_override_latched = True
       elif self.mads_lat_paused:
-        safe_to_resume = (
-          not CS.steeringPressed and
-          abs(CS.steeringAngleDeg) < MADS_RESUME_MAX_ANGLE_DEG and
-          abs(CS.steeringRateDeg) < MADS_RESUME_MAX_RATE_DEG and
-          (CS.cruiseState.enabled or CS.vEgo >= 2.0)
-        )
+        if self.early_e2e_nav and not self.mads_override_latched:
+          safe_to_resume = (
+            not CS.steeringPressed and
+            (CS.cruiseState.enabled or (not CS.standstill and CS.vEgo >= MADS_E2E_RESUME_SPEED_MS))
+          )
+          resume_frames_req = MADS_E2E_FAST_RESUME_FRAMES
+        else:
+          stale_turn_desire = False
+          if self.early_e2e_nav and self.mads_override_latched and self.sm.seen['modelV2']:
+            if turn_prob >= MADS_E2E_STALE_TURN_PROB:
+              model_angle = math.degrees(self.VM.get_steer_from_curvature(-model_v2.action.desiredCurvature, CS.vEgo, lp.roll)) + lp.angleOffsetDeg
+              stale_turn_desire = abs(model_angle - CS.steeringAngleDeg) > MADS_E2E_RESUME_MAX_ERR_DEG
+          safe_to_resume = (
+            not CS.steeringPressed and
+            not stale_turn_desire and
+            abs(CS.steeringAngleDeg) < MADS_RESUME_MAX_ANGLE_DEG and
+            abs(CS.steeringRateDeg) < MADS_RESUME_MAX_RATE_DEG and
+            (CS.cruiseState.enabled or CS.vEgo >= 2.0)
+          )
+          resume_frames_req = MADS_RESUME_FRAMES
         if safe_to_resume:
           self.mads_resume_frames += 1
-          if self.mads_resume_frames >= MADS_RESUME_FRAMES:
+          if self.mads_resume_frames >= resume_frames_req:
             self.mads_lat_paused = False
+            self.mads_override_latched = False
         else:
           self.mads_resume_frames = 0
       CC.latActive = CC.latActive and panda_controls_allowed and not self.mads_lat_paused
