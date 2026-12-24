@@ -213,9 +213,32 @@ def write_keyfile(cp: configparser.ConfigParser, path: str, used: int | None = N
   os.close(fd)
 
 
-def client_settings(ssid: str, password: str, hidden: bool) -> dict[str, str]:
+def wpa_quote(text: str) -> str:
+  """Format a passphrase for wpa_supplicant printf-encoded P"..." string syntax."""
+  out = []
+  for b in text.encode("utf-8"):
+    if b == ord("\\"):
+      out.append("\\\\")
+    elif b == ord('"'):
+      out.append('\\"')
+    elif 0x20 <= b <= 0x7e:
+      out.append(chr(b))
+    else:
+      out.append(f"\\x{b:02x}")
+  return f'P"{"".join(out)}"'
+
+
+def client_settings(ssid: str, password: str, hidden: bool, sae: bool = False) -> dict[str, str]:
   """A network for wpa_supplicant"""
-  security = {"key_mgmt": "WPA-PSK WPA-PSK-SHA256", "ieee80211w": "1", "psk": wpa_psk(ssid, password)} if password else {"key_mgmt": "NONE"}
+  if not password:
+    security = {"key_mgmt": "NONE"}
+  elif re.fullmatch(r"[0-9a-fA-F]{64}", password) or not sae:
+    # Pre-hashed 64-hex PSK (or wpa_supplicant without CONFIG_SAE) only supports WPA2-PSK.
+    security = {"key_mgmt": "WPA-PSK WPA-PSK-SHA256", "ieee80211w": "1", "psk": wpa_psk(ssid, password)}
+  else:
+    # Pass raw passphrase so wpa_supplicant can negotiate WPA3-SAE as well as WPA2-PSK (including
+    # WPA2/WPA3-Transition APs that require SAE / RSNXE matching with wpa_supplicant 2.12).
+    security = {"key_mgmt": "WPA-PSK WPA-PSK-SHA256 SAE", "ieee80211w": "1", "psk": wpa_quote(password)}
   return {"ssid": ssid.encode().hex(), "scan_ssid": str(int(hidden)), **security}
 
 
@@ -450,6 +473,7 @@ class Networkd:
     self.hotspot_password = hotspot_password()
     self.used = 0  # when the last used network was
     self.networks: list[tuple[str, ...]] = []
+    self.sae_supported = False
     self.next_start = 0.
     self.last_scan = 0.
 
@@ -511,9 +535,13 @@ class Networkd:
     run("wpa_supplicant", "-B", "-s", "-D", "nl80211", "-i", IFACE, "-c", str(conf))  # -s: to the journal
     self.ctrl = WpaCtrl()
     self.running = True
+    self.sae_supported = "SAE" in self.ctrl.request("GET_CAPABILITY key_mgmt").split()
+    if self.sae_supported:
+      # Enable both Hunting-and-Pecking and Hash-to-Element (H2E) on wpa_supplicant 2.10+ (ignored on older builds).
+      self.ctrl.request("SET sae_pwe 2")
     for ssid, (path, cp) in {keyfile_ssid(cp): (path, cp) for path, cp in read_keyfiles() if cp is not None and not is_hotspot(cp)}.items():
       self.used = max(self.used, int(os.path.getmtime(path)))
-      settings = client_settings(ssid, get_password(cp), cp.get("wifi", "hidden", fallback="") == "true")
+      settings = client_settings(ssid, get_password(cp), cp.get("wifi", "hidden", fallback="") == "true", sae=self.sae_supported)
       metered = cp.get("connection", "metered", fallback="")  # hardware.py reads it from id_str
       settings |= {"priority": str(int(os.path.getmtime(path)) - 2**31), "id_str": f'"{metered if metered in ("1", "2") else 0}"'}
       try:
@@ -631,7 +659,7 @@ class Networkd:
   def do_connect(self, ssid: str, password: str, hidden: bool):
     cp = new_keyfile(ssid, password, hidden)
     get_password(cp)  # a bad one or a bad name doesn't cost the network we're on
-    nid = self.ctrl.add_network({"id_str": '"0"', **client_settings(ssid, password, hidden)})
+    nid = self.ctrl.add_network({"id_str": '"0"', **client_settings(ssid, password, hidden, sae=self.sae_supported)})
     self.select(ssid, nid, cp)
     self.temporary = nid
 
