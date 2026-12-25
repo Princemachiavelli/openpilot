@@ -670,3 +670,55 @@ class TestDesireHelper:
     dh = DesireHelper(early_e2e_nav=True, confirm_nav_turns=True)
     dh.update(_cs(v_mph=5.0, right=True), True, 0.0, nav_instruction=_nav("turn", "right", 19.0, "South Coast Drive"))
     assert dh.desire == log.Desire.turnRight
+
+  def test_willow_ramp_left_curve_blocks_spurious_right_lane_change(self):
+    """Route 0000006a seg 11 (Exit 3B Willow): stale right blinker must NOT fire lcR inside sharp left curve."""
+    dh = DesireHelper(early_e2e_nav=True, confirm_nav_turns=True)
+    # Right blinker armed at highway exit -> preLaneChange/right
+    dh.update(_cs(v_mph=48.0, right=True, steer_deg=-1.0), True, 0.0)
+    assert dh.lane_change_state == log.LaneChangeState.preLaneChange
+
+    # S-curve transitions hard left (+25 deg) while right blinker stays on; light hand resistance (-117 tq)
+    dh.update(_cs(v_mph=31.5, right=True, steer_deg=25.0, pressed=True, torque=-117.0), True, 0.0)
+    assert dh.lane_change_state == log.LaneChangeState.preLaneChange
+    assert dh.desire == log.Desire.none
+
+    # Mirror: left blinker during sharp right curve (-22 deg) must NOT fire lcL
+    dh_l = DesireHelper(early_e2e_nav=True, confirm_nav_turns=True)
+    dh_l.update(_cs(v_mph=35.0, left=True, steer_deg=0.0), True, 0.0)
+    assert dh_l.lane_change_state == log.LaneChangeState.preLaneChange
+    dh_l.update(_cs(v_mph=30.0, left=True, steer_deg=-22.0, pressed=True, torque=120.0), True, 0.0)
+    assert dh_l.lane_change_state == log.LaneChangeState.preLaneChange
+    assert dh_l.desire == log.Desire.none
+
+  def test_mild_highway_curve_still_allows_opposite_lane_change(self):
+    """Normal highway curves (<= 10 deg) must still allow intentional lane changes."""
+    dh = DesireHelper(early_e2e_nav=True, confirm_nav_turns=True)
+    dh.update(_cs(v_mph=65.0, right=True, steer_deg=10.0), True, 0.0)
+    assert dh.lane_change_state == log.LaneChangeState.preLaneChange
+    dh.update(_cs(v_mph=65.0, right=True, steer_deg=10.0, pressed=True, torque=-120.0), True, 0.0)
+    assert dh.lane_change_state == log.LaneChangeState.laneChangeStarting
+    assert dh.desire == log.Desire.laneChangeRight
+
+  def test_active_lane_change_aborts_on_sharp_opposite_curve(self):
+    """If laneChangeStarting began right before an S-curve reversal, abort cleanly past 25 deg opposite."""
+    dh = DesireHelper(early_e2e_nav=True, confirm_nav_turns=True)
+    dh.update(_cs(v_mph=32.0, right=True, steer_deg=5.0), True, 0.0)
+    dh.update(_cs(v_mph=32.0, right=True, steer_deg=5.0, pressed=True, torque=-120.0), True, 0.0)
+    assert dh.lane_change_state == log.LaneChangeState.laneChangeStarting
+    assert dh.desire == log.Desire.laneChangeRight
+
+    # Ramp bends hard left (+26 deg): aborts back to preLaneChange and stops emitting laneChangeRight
+    dh.update(_cs(v_mph=30.0, right=True, steer_deg=26.0), True, 0.9)
+    assert dh.lane_change_state == log.LaneChangeState.preLaneChange
+    assert dh.desire == log.Desire.none
+
+    # Even with continued opposite torque while still curved left, stays parked in preLaneChange
+    dh.update(_cs(v_mph=29.0, right=True, steer_deg=30.0, pressed=True, torque=-120.0), True, 0.0)
+    assert dh.lane_change_state == log.LaneChangeState.preLaneChange
+    assert dh.desire == log.Desire.none
+
+    # Once curve unwinds (< 18 deg), an intentional nudge works again
+    dh.update(_cs(v_mph=35.0, right=True, steer_deg=5.0, pressed=False, torque=0.0), True, 0.0)
+    dh.update(_cs(v_mph=35.0, right=True, steer_deg=5.0, pressed=True, torque=-120.0), True, 0.0)
+    assert dh.lane_change_state == log.LaneChangeState.laneChangeStarting

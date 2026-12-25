@@ -19,6 +19,8 @@ TURN_EXECUTED_STEER_DEG = 45.0
 STOP_PAUSE_MAX_SPEED = 0.8
 OPPOSING_STEER_TIME = 0.25
 OPPOSING_STEER_TORQUE_MIN = 80.0
+OPPOSITE_CURVE_STEER_DEG = 18.0
+OPPOSITE_CURVE_ABORT_STEER_DEG = 25.0
 
 NAV_TURN_MAX_SPEED = 25 * CV.MPH_TO_MS
 NAV_KEEP_MAX_SPEED = 75 * CV.MPH_TO_MS
@@ -663,17 +665,28 @@ class DesireHelper:
         blindspot_detected = ((carstate.leftBlindspot and self.lane_change_direction == LaneChangeDirection.left) or
                               (carstate.rightBlindspot and self.lane_change_direction == LaneChangeDirection.right))
 
+        steer_deg = float(getattr(carstate, "steeringAngleDeg", 0.0))
+        opposite_curve = (
+          (self.lane_change_direction == LaneChangeDirection.right and steer_deg >= OPPOSITE_CURVE_STEER_DEG) or
+          (self.lane_change_direction == LaneChangeDirection.left and steer_deg <= -OPPOSITE_CURVE_STEER_DEG)
+        )
+
         if not one_blinker or below_lane_change_speed or same_dir_nav_turn:
           self.lane_change_state = LaneChangeState.off
           self.lane_change_direction = LaneChangeDirection.none
           self.lane_change_timer = 0.0
-        elif torque_applied and not blindspot_detected:
+        elif torque_applied and not blindspot_detected and not opposite_curve:
           self.lane_change_state = LaneChangeState.laneChangeStarting
           self.lane_change_timer = 0.0
 
       elif self.lane_change_state == LaneChangeState.laneChangeStarting:
         self.lane_change_timer += DT_MDL
 
+        steer_deg = float(getattr(carstate, "steeringAngleDeg", 0.0))
+        opposite_curve_abort = (
+          (self.lane_change_direction == LaneChangeDirection.right and steer_deg >= OPPOSITE_CURVE_ABORT_STEER_DEG) or
+          (self.lane_change_direction == LaneChangeDirection.left and steer_deg <= -OPPOSITE_CURVE_ABORT_STEER_DEG)
+        )
         nav_turn_handoff = False
         if nav_step is not None and nav_is_turn:
           est_dist = nav_step[2]
@@ -690,7 +703,7 @@ class DesireHelper:
           self.lane_change_state = LaneChangeState.off
           self.lane_change_direction = LaneChangeDirection.none
           self.lane_change_timer = 0.0
-        elif lane_change_prob < 0.02 and self.lane_change_timer >= LANE_CHANGE_START_TIME:
+        elif opposite_curve_abort or (lane_change_prob < 0.02 and self.lane_change_timer >= LANE_CHANGE_START_TIME):
           self.lane_change_timer = 0.0
           if one_blinker and not same_dir_nav_turn:
             self.lane_change_state = LaneChangeState.preLaneChange
