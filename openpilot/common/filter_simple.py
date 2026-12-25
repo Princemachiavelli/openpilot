@@ -1,3 +1,6 @@
+import numpy as np
+
+
 class FirstOrderFilter:
   def __init__(self, x0, rc, dt, initialized=True):
     self.x = x0
@@ -9,11 +12,16 @@ class FirstOrderFilter:
     self.alpha = self.dt / (rc + self.dt)
 
   def update(self, x):
-    if self.initialized:
+    if not np.all(np.isfinite(x)):
+      if not np.all(np.isfinite(self.x)):
+        self.x = np.zeros_like(self.x) if isinstance(self.x, np.ndarray) else 0.0
+        self.initialized = False
+      return self.x
+    if self.initialized and np.all(np.isfinite(self.x)):
       self.x = (1. - self.alpha) * self.x + self.alpha * x
     else:
       self.initialized = True
-      self.x = x
+      self.x = x.copy() if isinstance(x, np.ndarray) else x
     return self.x
 
 

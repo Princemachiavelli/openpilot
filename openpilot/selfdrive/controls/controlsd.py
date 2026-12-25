@@ -123,8 +123,10 @@ class Controls:
 
     # Update VehicleModel
     lp = self.sm['vehicleParameters']
-    x = max(lp.stiffnessFactor, 0.1)
-    sr = max(lp.steerRatio, 0.1)
+    x_raw = lp.stiffnessFactor if math.isfinite(lp.stiffnessFactor) else 1.0
+    sr_raw = lp.steerRatio if math.isfinite(lp.steerRatio) else self.CP.steerRatio
+    x = max(x_raw, 0.1)
+    sr = max(sr_raw, 0.1)
     self.VM.update_params(x, sr)
 
     steer_angle_without_offset = math.radians(CS.steeringAngleDeg - lp.angleOffsetDeg)
@@ -220,7 +222,7 @@ class Controls:
           if self.early_e2e_nav and self.mads_override_latched and self.sm.seen['modelV2']:
             if turn_prob >= MADS_E2E_STALE_TURN_PROB:
               model_angle = math.degrees(self.VM.get_steer_from_curvature(-model_v2.action.desiredCurvature, CS.vEgo, lp.roll)) + lp.angleOffsetDeg
-              stale_turn_desire = abs(model_angle - CS.steeringAngleDeg) > MADS_E2E_RESUME_MAX_ERR_DEG
+              stale_turn_desire = (not math.isfinite(model_angle)) or abs(model_angle - CS.steeringAngleDeg) > MADS_E2E_RESUME_MAX_ERR_DEG
           safe_to_resume = (
             not CS.steeringPressed and
             not stale_turn_desire and
@@ -258,6 +260,10 @@ class Controls:
 
     # Steering PID loop and lateral MPC
     # Reset desired curvature to current to avoid violating the limits on engage
+    if not math.isfinite(self.curvature):
+      self.curvature = 0.0
+    if not math.isfinite(self.desired_curvature):
+      self.desired_curvature = self.curvature
     if self.sm.valid['lateralManeuverPlan']:
       new_desired_curvature = self.sm['lateralManeuverPlan'].desiredCurvature if CC.latActive else self.curvature
     else:
@@ -282,7 +288,16 @@ class Controls:
 
       if not math.isfinite(attr):
         cloudlog.error(f"actuators.{p} not finite {actuators.to_dict()}")
-        setattr(actuators, p, 0.0)
+        if p == 'steeringAngleDeg' and self.CP.steerControlType == car.CarParams.SteerControlType.angle:
+          fallback_deg = float(CS.steeringAngleDeg) if math.isfinite(CS.steeringAngleDeg) else 0.0
+          setattr(actuators, p, fallback_deg)
+          CC.latActive = False
+        else:
+          setattr(actuators, p, 0.0)
+          if p in ('curvature', 'torque'):
+            CC.latActive = False
+          elif p in ('accel', 'gas', 'brake'):
+            CC.longActive = False
 
     return CC, lac_log
 

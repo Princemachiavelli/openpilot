@@ -51,6 +51,12 @@ class LongControl:
     self.pid.neg_limit = accel_limits[0]
     self.pid.pos_limit = accel_limits[1]
 
+    if not (np.isfinite(a_target) and np.isfinite(CS.aEgo) and np.isfinite(CS.vEgo)):
+      self.reset()
+      self.last_output_accel = 0.0
+      return 0.0
+    if not np.isfinite(self.last_output_accel):
+      self.last_output_accel = 0.0
     self.long_control_state = long_control_state_trans(active, self.long_control_state, should_stop,
                                                        CS.brakePressed, CS.cruiseState.standstill)
     if self.long_control_state == LongCtrlState.off:
@@ -70,5 +76,8 @@ class LongControl:
       output_accel = self.pid.update(error, speed=CS.vEgo,
                                      feedforward=a_target)
 
+    if not np.isfinite(output_accel):
+      self.reset()
+      output_accel = 0.0
     self.last_output_accel = np.clip(output_accel, accel_limits[0], accel_limits[1])
     return self.last_output_accel

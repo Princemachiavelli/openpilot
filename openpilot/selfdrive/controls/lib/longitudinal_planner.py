@@ -60,13 +60,14 @@ class LongitudinalPlanner:
     )
 
   def update(self, sm):
-    v_ego = sm['carState'].vEgo
+    v_ego = float(sm['carState'].vEgo) if np.isfinite(sm['carState'].vEgo) else 0.0
     personality = sm['selfdriveState'].personality
-    v_cruise_kph = min(sm['carState'].vCruise, V_CRUISE_MAX)
+    v_cruise_raw = sm['carState'].vCruise
+    v_cruise_kph = min(float(v_cruise_raw), V_CRUISE_MAX) if np.isfinite(v_cruise_raw) else 0.0
     v_cruise = v_cruise_kph * CV.KPH_TO_MS
     if self.CP.openpilotLongitudinalControl and hasattr(sm, 'data') and 'mapdOut' in sm.data and sm.alive['mapdOut']:
       mapd = sm['mapdOut']
-      if mapd.tileLoaded and mapd.suggestedSpeed > 0.0:
+      if mapd.tileLoaded and np.isfinite(mapd.suggestedSpeed) and mapd.suggestedSpeed > 0.0:
         v_cruise = min(v_cruise, float(mapd.suggestedSpeed))
     a_cruise_min = A_CRUISE_MIN
     if sm['controlsState'].forceDecel:
@@ -76,7 +77,7 @@ class LongitudinalPlanner:
       self._vision_signs_sm.update(0)
       if self._vision_signs_sm.alive.get("nixpilotVisionSigns", False):
         vs = self._vision_signs_sm["nixpilotVisionSigns"]
-        if vs.active and vs.speedLimitValid and vs.speedLimitMps > 0.0:
+        if vs.active and vs.speedLimitValid and np.isfinite(vs.speedLimitMps) and vs.speedLimitMps > 0.0:
           v_cruise = min(v_cruise, float(vs.speedLimitMps))
 
     long_control_off = sm['controlsState'].longControlState == LongCtrlState.off
@@ -89,7 +90,8 @@ class LongitudinalPlanner:
 
     if reset_state:
       self.v_desired_filter.x = v_ego
-      self.output_a_target = np.clip(sm['carState'].aEgo, ACCEL_MIN, ACCEL_MAX)
+      a_ego_safe = float(sm['carState'].aEgo) if np.isfinite(sm['carState'].aEgo) else 0.0
+      self.output_a_target = np.clip(a_ego_safe, ACCEL_MIN, ACCEL_MAX)
       self.a_cruise = self.output_a_target
       self.accel_boost.reset()
       self.curve_speed.reset()
@@ -125,7 +127,12 @@ class LongitudinalPlanner:
                                               action_t=action_t)
     output_should_stop_mpc = should_stop(v_ego, output_a_target_mpc)
     curve_offset = self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll)
+    if not np.isfinite(curve_offset):
+      self.curve_speed.reset()
+      curve_offset = 0.0
     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration + curve_offset
+    if not np.isfinite(output_a_target_e2e):
+      output_a_target_e2e = self.a_cruise if np.isfinite(self.a_cruise) else 0.0
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
 
     a_cruise = get_cruise_accel(v_cruise, self.v_desired_filter.x, self.a_cruise, self.output_a_target, self.dt, a_cruise_min)
@@ -138,12 +145,17 @@ class LongitudinalPlanner:
     candidates = [(output_a_target_mpc, self.mpc.source, output_should_stop_mpc),
                   (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop),
                   (output_a_target_e2e, LongitudinalPlanSource.e2e, output_should_stop_e2e)]
+    finite_candidates = [c for c in candidates if np.isfinite(c[0])]
+    if not finite_candidates:
+      finite_candidates = [(0.0, LongitudinalPlanSource.cruise, False)]
 
-    output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
-    self.output_should_stop = any(should_stop for _, _, should_stop in candidates)
+    output_a_target, self.mpc.source, _ = min(finite_candidates, key=lambda c: c[0])
+    self.output_should_stop = any(should_stop for _, _, should_stop in finite_candidates)
     self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)
 
-    self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0
+    a_prev_safe = a_prev if np.isfinite(a_prev) else self.output_a_target
+    v_next = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev_safe) / 2.0
+    self.v_desired_filter.x = v_next if np.isfinite(v_next) else max(0.0, float(v_ego) if np.isfinite(v_ego) else 0.0)
 
   def publish(self, sm, pm):
     plan_send = messaging.new_message('longitudinalPlan')
