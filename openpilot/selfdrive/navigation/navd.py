@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
+import math
 import os
+import time
 
 import numpy as np
 import requests
@@ -13,11 +15,17 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.navigation.helpers import latest_gps_source
 from openpilot.selfdrive.navigation.route import along_path, local_meters
 
+NAVD_RATE_HZ = 5.0
 REROUTE_DISTANCE = 25
 MANEUVER_TRANSITION_THRESHOLD = 10
-REROUTE_COUNTER_MIN = 3
-ROUTE_RESEND_PERIOD = 10  # updates (seconds); a restarted mapsd gets the route within this
-RECOMPUTE_HOLD = 10  # updates (seconds) between route requests
+NEXT_STEP_APPROACH_DIST = 15.0
+NEXT_STEP_MIN_ALONG = 3.0
+NEXT_STEP_MAX_LATERAL = 12.0
+NEXT_STEP_LATERAL_MARGIN = 2.0
+GPS_DEAD_RECKON_MAX_S = 0.8
+REROUTE_COUNTER_MIN = int(3 * NAVD_RATE_HZ)
+ROUTE_RESEND_PERIOD = int(10 * NAVD_RATE_HZ)  # updates (~10s); a restarted mapsd gets the route within this
+RECOMPUTE_HOLD = int(10 * NAVD_RATE_HZ)  # updates (~10s) between route requests
 
 
 LANE_DIRECTIONS = {
@@ -95,7 +103,21 @@ class RouteEngine:
     source = latest_gps_source(self.sm)
     if source is not None:
       gps = self.sm[source]
-      self.last_position, self.last_bearing = (gps.longitude, gps.latitude), gps.bearingDeg
+      lon, lat, bearing = gps.longitude, gps.latitude, gps.bearingDeg
+      recv_t = self.sm.recv_time.get(source, 0.0) if hasattr(self.sm, "recv_time") else 0.0
+      dt = (time.monotonic() - recv_t) if recv_t > 0.0 else 0.0
+      if 0.02 < dt <= GPS_DEAD_RECKON_MAX_S and math.isfinite(bearing):
+        v_ego = float(getattr(gps, "speed", 0.0))
+        if "carState" in self.sm.valid and self.sm.valid["carState"]:
+          v_ego = float(self.sm["carState"].vEgo)
+        if v_ego > 0.5:
+          dist_m = v_ego * dt
+          rad = math.radians(bearing)
+          meters_per_deg = 2.0 * math.pi * 6371008.8 / 360.0
+          cos_lat = max(math.cos(math.radians(lat)), 1e-4)
+          lon += (dist_m * math.sin(rad)) / (meters_per_deg * cos_lat)
+          lat += (dist_m * math.cos(rad)) / meters_per_deg
+      self.last_position, self.last_bearing = (lon, lat), bearing
     route = self.route
     try:
       self.recompute_route(gps_ok=source is not None)
@@ -177,6 +199,25 @@ class RouteEngine:
       if self.route is None or prev_destination != destination:
         self.clear_route()
 
+  def _maybe_advance_step(self):
+    """Advance step_idx immediately once ego has turned onto the next leg, avoiding -1m stalls on 90-deg turns."""
+    while self.step_idx is not None and self.step_idx + 1 < len(self.route):
+      cur_step = self.route[self.step_idx]
+      cur_along, cur_lat = along_path(self.route_geometry[self.step_idx], self.last_position)
+      cur_dist = cur_step['distance'] - cur_along
+      if cur_dist < -MANEUVER_TRANSITION_THRESHOLD:
+        self.step_idx += 1
+        self.recompute_hold = 0
+        continue
+      if cur_dist <= NEXT_STEP_APPROACH_DIST:
+        next_along, next_lat = along_path(self.route_geometry[self.step_idx + 1], self.last_position)
+        if (next_along >= NEXT_STEP_MIN_ALONG and next_lat <= NEXT_STEP_MAX_LATERAL and
+            (next_lat + NEXT_STEP_LATERAL_MARGIN < cur_lat or cur_dist <= 0.0)):
+          self.step_idx += 1
+          self.recompute_hold = 0
+          continue
+      break
+
   def send_instruction(self):
     msg = messaging.new_message('navInstruction', valid=True)
 
@@ -186,6 +227,7 @@ class RouteEngine:
       return
 
     assert self.route is not None and self.route_geometry is not None and self.last_position is not None
+    self._maybe_advance_step()
     step = self.route[self.step_idx]
     along_geometry, _ = along_path(self.route_geometry[self.step_idx], self.last_position)
     distance_to_maneuver_along_geometry = step['distance'] - along_geometry
@@ -258,9 +300,9 @@ class RouteEngine:
 
 def main():
   pm = messaging.PubMaster(['navInstruction', 'navRoute'])
-  sm = messaging.SubMaster(['gpsLocation', 'gpsLocationExternal'])
+  sm = messaging.SubMaster(['gpsLocation', 'gpsLocationExternal', 'carState'])
 
-  rk = Ratekeeper(1.0)
+  rk = Ratekeeper(NAVD_RATE_HZ)
   route_engine = RouteEngine(sm, pm)
   while True:
     route_engine.update()

@@ -8,12 +8,12 @@ LaneChangeState = log.LaneChangeState
 LaneChangeDirection = log.LaneChangeDirection
 
 LANE_CHANGE_SPEED_MIN = 20 * CV.MPH_TO_MS
-BLINKER_TURN_MAX_SPEED = 15 * CV.MPH_TO_MS
+BLINKER_TURN_MAX_SPEED = 20 * CV.MPH_TO_MS
 LANE_CHANGE_ABORT_SPEED = 8 * CV.MPH_TO_MS
 LANE_CHANGE_TIME_MAX = 10.
 LANE_CHANGE_START_TIME = 0.5
 TURN_DESIRE_MIN_SPEED = 0.3
-TURN_DESIRE_REPULSE_TIME = 2.5
+TURN_DESIRE_REPULSE_TIME = 1.2
 TURN_PROB_ACTIVE = 0.05
 TURN_EXECUTED_STEER_DEG = 45.0
 STOP_PAUSE_MAX_SPEED = 0.8
@@ -734,10 +734,24 @@ class DesireHelper:
         self.desire = log.Desire.laneChangeRight
     elif self.early_e2e_nav:
       if nav_step is not None:
-        # Active navigation route owns where turns/forks happen; early blinkers and low-speed
-        # lane changes outside the maneuver window stay Desire.none.
-        self._reset_blinker_turn()
-        self.desire = self._update_nav_desire(carstate, lateral_active, turn_prob, keep_prob, nav_step, desire_state)
+        nav_out = self._update_nav_desire(carstate, lateral_active, turn_prob, keep_prob, nav_step, desire_state)
+        est_dist = nav_step[2]
+        # Blinker-as-final-say fallback: if nav is still stuck on a just-passed step (est_dist <= 0 or
+        # nav_turn_done) during back-to-back turns and the driver signals in the opposite direction below
+        # BLINKER_TURN_MAX_SPEED, let the blinker fire the turn instead of locking it out.
+        stale_nav_step = (est_dist <= 0.0) or self.nav_turn_done
+        blinker_fallback = (
+          nav_out == log.Desire.none
+          and stale_nav_step
+          and one_blinker
+          and v_ego < BLINKER_TURN_MAX_SPEED
+          and not same_dir_nav_turn
+        )
+        if blinker_fallback:
+          self.desire = self._update_blinker_turn(carstate, lateral_active, turn_prob, desire_state)
+        else:
+          self._reset_blinker_turn()
+          self.desire = nav_out
       else:
         self.desire = self._update_blinker_turn(carstate, lateral_active, turn_prob, desire_state)
     else:

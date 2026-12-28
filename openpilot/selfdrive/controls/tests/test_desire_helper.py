@@ -273,7 +273,7 @@ class TestDesireHelper:
     assert dh.desire == log.Desire.turnRight
 
     # If turnRight stays 0.0 for 2.5s (ignoring lingering turnLeft=0.85), it repulses cleanly
-    for _ in range(49):
+    for _ in range(23):
       dh.update(_cs(v_mph=8.0), True, 0.0, nav_instruction=_nav("turn", "right", 12.0, "Santa Fe"),
                 desire_state=_ds(turnLeft=0.85, turnRight=0.0))
       assert dh.desire == log.Desire.turnRight
@@ -291,7 +291,7 @@ class TestDesireHelper:
     assert dh.desire == log.Desire.turnLeft
 
     # Queue creeps slowly for 2.5s after model decays -> repulses cleanly since wheel never turned >=45 deg
-    for _ in range(49):
+    for _ in range(23):
       dh.update(_cs(v_mph=2.0, steer_deg=2.0), True, 0.0, nav_instruction=_nav("turn", "left", 12.0, "Wardlow"),
                 desire_state=_ds(turnLeft=0.0))
       assert dh.desire == log.Desire.turnLeft
@@ -565,9 +565,9 @@ class TestDesireHelper:
     for is_left in (True, False):
       dh = DesireHelper(early_e2e_nav=True)
       expected_turn = log.Desire.turnLeft if is_left else log.Desire.turnRight
-      # 18 mph -> neutral deadband (no surprise 90-deg turn, no preLaneChange alert)
+      # 18 mph -> clean manual turn desire (no 15-20 mph deadband)
       dh.update(_cs(v_mph=18.0, left=is_left, right=not is_left), True, 0.0)
-      assert dh.desire == log.Desire.none
+      assert dh.desire == expected_turn
       assert dh.lane_change_state == log.LaneChangeState.off
 
       # Slows to 14 mph -> clean manual turn desire
@@ -722,3 +722,41 @@ class TestDesireHelper:
     dh.update(_cs(v_mph=35.0, right=True, steer_deg=5.0, pressed=False, torque=0.0), True, 0.0)
     dh.update(_cs(v_mph=35.0, right=True, steer_deg=5.0, pressed=True, torque=-120.0), True, 0.0)
     assert dh.lane_change_state == log.LaneChangeState.laneChangeStarting
+
+  def test_stale_nav_step_falls_back_to_opposite_blinker_turn(self):
+    """Route 00000087 seg 1: nav stuck on previous left turn (-1m) must NOT block right blinker turn."""
+    dh = DesireHelper(early_e2e_nav=True, confirm_nav_turns=True)
+    dh.update(_cs(v_mph=9.0, right=True), True, 0.0, nav_instruction=_nav("turn", "left", -1.0, "West 28th Street"))
+    assert dh.desire == log.Desire.turnRight
+
+  def test_navd_advances_immediately_onto_next_90deg_leg(self):
+    """Route 00000087 seg 1: turning 90 deg onto leg 1 advances step_idx immediately instead of stalling at -1m."""
+    import sys
+    import numpy as np
+    from unittest.mock import MagicMock, patch
+
+    stubs = {}
+    for mod_name in ("msgq", "openpilot.cereal.messaging", "openpilot.common.params", "openpilot.common.api", "openpilot.common.swaglog"):
+      if mod_name not in sys.modules:
+        stubs[mod_name] = MagicMock()
+    with patch.dict(sys.modules, stubs):
+      from openpilot.selfdrive.navigation import navd
+
+      m = 1.0 / (2.0 * 3.141592653589793 * 6371008.8 / 360.0)
+      engine = navd.RouteEngine(MagicMock(), MagicMock(), params=MagicMock())
+      engine.route = [
+        {"distance": 100.0, "duration": 10.0, "bannerInstructions": []},
+        {"distance": 100.0, "duration": 10.0, "bannerInstructions": []},
+      ]
+      engine.route_geometry = [
+        np.array([[0.0, 0.0], [0.0, 100.0 * m]]),
+        np.array([[0.0, 100.0 * m], [100.0 * m, 100.0 * m]]),
+      ]
+      engine.step_idx = 0
+      engine.last_position = (0.0, 90.0 * m)
+      engine._maybe_advance_step()
+      assert engine.step_idx == 0
+
+      engine.last_position = (6.0 * m, 100.0 * m)
+      engine._maybe_advance_step()
+      assert engine.step_idx == 1
