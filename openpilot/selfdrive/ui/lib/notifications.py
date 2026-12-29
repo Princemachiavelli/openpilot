@@ -2,16 +2,14 @@ import hashlib
 import os
 import threading
 import time
-import requests
 
-from openpilot.common.api import api_get
 from openpilot.common.hardware import PC
 from openpilot.common.hardware.hw import Paths
 from openpilot.common.params import Params
 from openpilot.common.realtime import drop_realtime
 from openpilot.common.swaglog import cloudlog
-from openpilot.system.athena.registration import UNREGISTERED_DONGLE_ID
-from openpilot.selfdrive.ui.lib.api_helpers import get_token
+
+UNREGISTERED_DONGLE_ID = "UnregisteredDevice"
 
 ASSETS_ROOT = os.path.join(Paths.comma_home() if PC else "/data", "notifications")
 ASSET_KEYS = ("icon", "image")  # sha256 of a png, replaced with the path of the saved file
@@ -24,7 +22,7 @@ class Notifications:
 
   def __init__(self):
     self._params = Params()
-    self._session = requests.Session()
+    self._session = None  # initialized lazily in background worker to avoid cold-start requests/urllib3/jwt import
     self._lock = threading.Lock()
     self._notifications: list[dict] = self._params.get("Notifications") or []
 
@@ -33,6 +31,8 @@ class Notifications:
   def _save_asset(self, dongle_id: str, sha256: str) -> str:
     path = os.path.join(ASSETS_ROOT, sha256 + ".png")
     if not os.path.exists(path):
+      from openpilot.common.api import api_get
+      from openpilot.selfdrive.ui.lib.api_helpers import get_token
       resp = api_get(f"v1/devices/{dongle_id}/notifications/assets/{sha256}", timeout=self.API_TIMEOUT,
                      access_token=get_token(dongle_id), session=self._session)
       resp.raise_for_status()
@@ -48,6 +48,11 @@ class Notifications:
     if not dongle_id or dongle_id == UNREGISTERED_DONGLE_ID:
       return
 
+    from openpilot.common.api import api_get
+    from openpilot.selfdrive.ui.lib.api_helpers import get_token
+    if self._session is None:
+      import requests
+      self._session = requests.Session()
     # 304 if it matches the ETag of the last one. images are by sha256, only the ones not saved yet are downloaded
     resp = api_get(f"v1/devices/{dongle_id}/notifications", timeout=self.API_TIMEOUT, access_token=get_token(dongle_id), session=self._session)
     if resp.status_code == 304:

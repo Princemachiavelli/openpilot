@@ -1,16 +1,14 @@
 from enum import IntEnum
 import os
-import requests
 import threading
 import time
 
-from openpilot.common.api import Api, api_get
 from openpilot.common.params import Params
 from openpilot.common.realtime import drop_realtime
 from openpilot.common.swaglog import cloudlog
-from openpilot.system.athena.registration import UNREGISTERED_DONGLE_ID
-from openpilot.selfdrive.ui.lib.api_helpers import get_token
 from openpilot.selfdrive.selfdrived.alertmanager import set_offroad_alert
+
+UNREGISTERED_DONGLE_ID = "UnregisteredDevice"
 
 
 class PrimeType(IntEnum):
@@ -37,7 +35,7 @@ class PrimeState:
   def __init__(self):
     self._params = Params()
     self._lock = threading.Lock()
-    self._session = requests.Session()  # reuse session to reduce SSL handshake overhead
+    self._session = None  # initialized lazily in background worker to avoid cold-start requests/urllib3 import
     self.prime_type: PrimeType = self._load_initial_state()
     self._prime_trial_available = False
     pairing_provider = os.getenv("PAIRING_PROVIDER") or self._params.get("PairingProvider")
@@ -66,6 +64,11 @@ class PrimeState:
       return
 
     try:
+      from openpilot.common.api import api_get
+      from openpilot.selfdrive.ui.lib.api_helpers import get_token
+      if self._session is None:
+        import requests
+        self._session = requests.Session()
       identity_token = get_token(dongle_id)
       response = api_get(f"v1.1/devices/{dongle_id}", timeout=self.API_TIMEOUT, access_token=identity_token, session=self._session)
       if response.status_code == 200:
@@ -92,6 +95,11 @@ class PrimeState:
       return
 
     try:
+      from openpilot.common.api import api_get
+      from openpilot.selfdrive.ui.lib.api_helpers import get_token
+      if self._session is None:
+        import requests
+        self._session = requests.Session()
       identity_token = get_token(dongle_id)
       response = api_get(f"v1/devices/{dongle_id}/owner", timeout=self.API_TIMEOUT, access_token=identity_token, session=self._session)
       if response.status_code == 200:
@@ -108,6 +116,7 @@ class PrimeState:
 
   def get_pairing_url(self) -> str:
     try:
+      from openpilot.common.api import Api
       dongle_id = self._params.get("DongleId") or ""
       token = Api(dongle_id).get_token({'pair': True})
     except Exception:

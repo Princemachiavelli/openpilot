@@ -5,7 +5,6 @@ import queue
 import time
 import signal
 import sys
-import numpy as np
 import raylib_nb as rl
 import threading
 import subprocess
@@ -46,8 +45,9 @@ OFFSCREEN = os.getenv("OFFSCREEN") == "1"  # Disable FPS limiting for fast offli
 
 BURN_IN_MODE = "BURN_IN" in os.environ
 # a pixel's burn-in risk by its blue, from green to yellow to red
-def _burn_in_colors() -> np.ndarray:
+def _burn_in_colors():
   """each blue value's color: red rising from 0 to 0.5, then green falling from 0.5 to 1"""
+  import numpy as np
   value = np.arange(256) / 255
   colors = np.zeros((256, 4))
   colors[:, 0] = np.clip(value * 2, 0, 1)
@@ -56,7 +56,7 @@ def _burn_in_colors() -> np.ndarray:
   return np.round(colors * 255).astype(np.uint8)
 
 
-BURN_IN_COLORS = _burn_in_colors()
+BURN_IN_COLORS = _burn_in_colors() if BURN_IN_MODE else None
 
 
 DEFAULT_TEXT_SIZE = 60
@@ -196,6 +196,9 @@ class GuiApplication:
     self._fonts: dict[FontWeight, rl.Font] = {}
     self._fallback_fonts: dict[str, rl.Font] = {}
     self._font_chars: set[str] = set()
+    self._unifont_chars: set[str] = set()
+    self._font_codepoints: list[int] | None = None
+    self._unifont_codepoints: list[int] | None = None
     self._width = width if width is not None else GuiApplication._default_width()
     self._height = height if height is not None else GuiApplication._default_height()
 
@@ -321,7 +324,10 @@ class GuiApplication:
       rl.set_target_fps(0 if OFFSCREEN or vblank_control else fps)
 
       self._target_fps = fps
-      self._load_fonts()
+      # Fonts load lazily on first gui_app.font() / font_chars access so startup skips
+      # unused FontWeight rasterizations (e.g. unifont, SemiBold, Regular) before first frame.
+      if multilang.requires_font_fallback():
+        self.fallback_font()
       self._patch_text_functions()
       self._patch_scissor_mode()
 
@@ -656,11 +662,42 @@ class GuiApplication:
     except KeyboardInterrupt:
       pass
 
+  def _ensure_font_chars(self):
+    if self._font_chars:
+      return
+    base_chars = set(map(chr, range(32, 127))) | set(EXTRA_FONT_CHARS)
+    unifont_chars = set(base_chars)
+    for language, code in multilang.languages.items():
+      unifont_chars.update(language)
+      if code not in FONT_FALLBACK_LANGUAGES:
+        base_chars.update(TRANSLATIONS_DIR.joinpath(f"app_{code}.po").read_text(encoding="utf-8"))
+    self._font_chars = base_chars
+    self._unifont_chars = unifont_chars
+
   def font(self, font_weight: FontWeight = FontWeight.NORMAL) -> rl.Font:
-    return self._fonts[font_weight]
+    font = self._fonts.get(font_weight)
+    if font is None:
+      self._ensure_font_chars()
+      unifont = font_weight == FontWeight.UNIFONT
+      if unifont:
+        if self._unifont_codepoints is None:
+          self._unifont_codepoints = sorted(map(ord, self._unifont_chars))
+        codepoints = self._unifont_codepoints
+      else:
+        if self._font_codepoints is None:
+          self._font_codepoints = sorted(map(ord, self._font_chars))
+        codepoints = self._font_codepoints
+      with as_file(FONT_DIR) as fspath:
+        font = rl.load_font_ex((fspath / font_weight).as_posix(), 16 if unifont else 200,
+                               codepoints, len(codepoints))
+      if not unifont:
+        rl.set_texture_filter(font.texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
+      self._fonts[font_weight] = font
+    return font
 
   @property
   def font_chars(self) -> set[str]:
+    self._ensure_font_chars()
     return self._font_chars
 
   def fallback_font(self) -> rl.Font:
@@ -685,23 +722,8 @@ class GuiApplication:
     return self._height
 
   def _load_fonts(self):
-    base_chars = set(map(chr, range(32, 127))) | set(EXTRA_FONT_CHARS)
-    unifont_chars = set(base_chars)
-    for language, code in multilang.languages.items():
-      unifont_chars.update(language)
-      if code not in FONT_FALLBACK_LANGUAGES:
-        base_chars.update(TRANSLATIONS_DIR.joinpath(f"app_{code}.po").read_text(encoding="utf-8"))
-
-    self._font_chars = base_chars
     for font_weight_file in FontWeight:
-      with as_file(FONT_DIR) as fspath:
-        unifont = font_weight_file == FontWeight.UNIFONT
-        codepoints = sorted(map(ord, unifont_chars if unifont else base_chars))
-        font = rl.load_font_ex((fspath / font_weight_file).as_posix(), 16 if unifont else 200,
-                               codepoints, len(codepoints))
-        if font_weight_file != FontWeight.UNIFONT:
-          rl.set_texture_filter(font.texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
-        self._fonts[font_weight_file] = font
+      self.font(font_weight_file)
     if multilang.requires_font_fallback():
       self.fallback_font()
 

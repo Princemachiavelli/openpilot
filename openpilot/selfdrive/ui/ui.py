@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
 import os
+# Pin to big core 5 before heavy module imports so cold boot skips LITTLE cores 0-3
+try:
+  os.sched_setaffinity(0, {5})
+except OSError:
+  pass
 import sys
 import threading
 import time
@@ -8,8 +13,6 @@ from openpilot.cereal import messaging
 from openpilot.common.hardware import COMMA_HARDWARE
 from openpilot.common.realtime import Priority, config_realtime_process
 from openpilot.system.ui.lib.application import gui_app
-from openpilot.selfdrive.ui.layouts.main import MainLayout
-from openpilot.selfdrive.ui.mici.layouts.main import MiciMainLayout
 from openpilot.selfdrive.ui.ui_state import ui_state
 
 BIG_UI = gui_app.big_ui()
@@ -42,8 +45,10 @@ def main():
 
   gui_app.init_window("UI")
   if BIG_UI:
+    from openpilot.selfdrive.ui.layouts.main import MainLayout
     MainLayout()
   else:
+    from openpilot.selfdrive.ui.mici.layouts.main import MiciMainLayout
     MiciMainLayout()
 
   pm = messaging.PubMaster(['uiDebug'])

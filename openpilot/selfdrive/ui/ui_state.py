@@ -1,4 +1,3 @@
-import numpy as np
 import time
 import threading
 from collections.abc import Callable
@@ -365,7 +364,7 @@ class Device:
       else:
         clipped_brightness = ((clipped_brightness + 16.0) / 116.0) ** 3.0
 
-      clipped_brightness = float(np.interp(clipped_brightness, [0, 1], [BRIGHTNESS_MIN, 100]))
+      clipped_brightness = BRIGHTNESS_MIN + max(0.0, min(1.0, float(clipped_brightness))) * (100.0 - BRIGHTNESS_MIN)
 
     brightness = self._brightness_filter.update(clipped_brightness)
     gui_app.set_dim(1 - brightness / BACKLIGHT_MIN)

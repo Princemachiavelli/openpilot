@@ -16,7 +16,7 @@ from openpilot.common.hardware import HARDWARE
 from openpilot.system.manager.helpers import unblock_stdout, save_bootlog
 from openpilot.system.manager.process import ensure_running
 from openpilot.system.manager.process_config import managed_processes
-from openpilot.system.athena.registration import register, UNREGISTERED_DONGLE_ID
+UNREGISTERED_DONGLE_ID = "UnregisteredDevice"
 from openpilot.common.swaglog import cloudlog, add_file_handler
 from openpilot.common.version import get_build_metadata
 from openpilot.common.hardware.hw import Paths
@@ -78,8 +78,11 @@ def manager_init() -> None:
   params.put_bool("IsReleaseBranch", build_metadata.release_channel, block=True)
   params.put("HardwareSerial", serial, block=True)
 
-  # set dongle id
-  reg_res = register(show_spinner=True)
+  # set dongle id (fast path when already persisted avoids importing requests/jwt/cryptography on cold boot)
+  reg_res = params.get("DongleId")
+  if not reg_res:
+    from openpilot.system.athena.registration import register
+    reg_res = register(show_spinner=True)
   if reg_res:
     dongle_id = reg_res
   else:
