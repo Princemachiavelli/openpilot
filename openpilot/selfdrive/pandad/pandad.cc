@@ -372,17 +372,22 @@ void pandad_run(Panda *panda) {
 
   // Main loop: receive CAN first, then process lower priority panda and peripheral state.
   while (!do_exit) {
-    can_recv(panda, &pm);
+    // Poll CAN at 100 Hz onroad, 20 Hz offroad (still 50 ms CAN ignition wake latency)
+    if (is_onroad || rk.frame() % 5 == 0) {
+      can_recv(panda, &pm);
+    }
 
     // Soft-PLL phase alignment of the 100 Hz control tick to 20 Hz modelV2 arrival.
-    model_sm.update(0);
-    if (is_onroad && model_sm.updated("modelV2")) {
-      const double now_s = seconds_since_boot();
-      const double model_s = model_sm["modelV2"].getLogMonoTime() * 1e-9;
-      const double age_s = now_s - model_s;
-      if (age_s >= 0.0 && age_s < 0.05) {
-        const double phase_err = std::remainder(age_s - kModelTargetOffsetS, kCtrlPeriodS);
-        rk.nudgePhase(-phase_err);
+    if (is_onroad) {
+      model_sm.update(0);
+      if (model_sm.updated("modelV2")) {
+        const double now_s = seconds_since_boot();
+        const double model_s = model_sm["modelV2"].getLogMonoTime() * 1e-9;
+        const double age_s = now_s - model_s;
+        if (age_s >= 0.0 && age_s < 0.05) {
+          const double phase_err = std::remainder(age_s - kModelTargetOffsetS, kCtrlPeriodS);
+          rk.nudgePhase(-phase_err);
+        }
       }
     }
 
@@ -407,14 +412,16 @@ void pandad_run(Panda *panda) {
       send_peripheral_state(panda, &pm);
     }
 
-    // Forward logs from panda to cloudlog if available
-    std::string log = panda->serial_read();
-    if (!log.empty()) {
-      if (log.find("Register 0x") != std::string::npos) {
-        // Log register divergent faults as errors
-        LOGE("%s", log.c_str());
-      } else {
-        LOGD("%s", log.c_str());
+    // Forward logs from panda to cloudlog at 10 Hz (debug printfs only; avoids 100 Hz SPI overhead)
+    if (rk.frame() % 10 == 0) {
+      std::string log = panda->serial_read();
+      if (!log.empty()) {
+        if (log.find("Register 0x") != std::string::npos) {
+          // Log register divergent faults as errors
+          LOGE("%s", log.c_str());
+        } else {
+          LOGD("%s", log.c_str());
+        }
       }
     }
 

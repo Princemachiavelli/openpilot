@@ -139,6 +139,9 @@ def manager_thread() -> None:
 
   started_prev = False
   ignition_prev = False
+  running_prev: str | None = None
+  last_watchdog_kick = -60.0
+  tick = 0
 
   while True:
     sm.update(1000)
@@ -156,29 +159,38 @@ def manager_thread() -> None:
       params.clear_all(ParamKeyFlag.CLEAR_ON_IGNITION_ON)
 
     # update offroad state for services that don't subscribe to deviceState
+    transition = (started != started_prev) or (ignition != ignition_prev)
     if started != started_prev:
       params.put_bool("IsOffroad", not started, block=True)
 
     started_prev = started
     ignition_prev = ignition
 
-    ensure_running(managed_processes.values(), started, params=params, CP=sm['carParams'], not_run=ignore)
+    # Reconcile managed processes at 1 Hz (or immediately on onroad/ignition transitions)
+    if transition or (tick % 2 == 0):
+      ensure_running(managed_processes.values(), started, params=params, CP=sm['carParams'], not_run=ignore)
+    tick += 1
 
     running = ' '.join("{}{}\u001b[0m".format("\u001b[32m" if p.proc.is_alive() else "\u001b[31m", p.name)
-                       for p in managed_processes.values() if p.proc)
-    print(running)
-    cloudlog.debug(running)
+                       for p in sorted(managed_processes.values(), key=lambda p: p.name) if p.proc)
+    if running != running_prev:
+      print(running)
+      cloudlog.debug(running)
+      running_prev = running
 
     # send managerState
     msg = messaging.new_message('managerState', valid=True)
     msg.managerState.processes = [p.get_process_state_msg() for p in managed_processes.values()]
     pm.send('managerState', msg)
 
-    # kick AGNOS power monitoring watchdog
+    # kick AGNOS power monitoring watchdog (power_monitor polls every 60s with a 1h threshold;
+    # /var/tmp lives on UFS root, so avoid fsyncing twice per second)
     try:
-      if sm.all_checks(['deviceState']):
+      now_m = time.monotonic()
+      if sm.all_checks(['deviceState']) and (now_m - last_watchdog_kick) >= 30.0:
         with atomic_write("/var/tmp/power_watchdog", "w", overwrite=True) as f:
-          f.write(str(time.monotonic()))
+          f.write(str(now_m))
+        last_watchdog_kick = now_m
     except Exception:
       pass
 

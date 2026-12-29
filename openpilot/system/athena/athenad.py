@@ -539,7 +539,7 @@ class VideoClips:
           os.unlink(entry.path)  # left over from a killed encode, including encoderd's lock that blocks the deleter
     while True:
       if not self._offroad() or not (queued := self._requests()):
-        time.sleep(1)
+        time.sleep(5)
         continue
       clip = queued[0]
       temporary_path = os.path.join(self.clip_path, f".{clip.filename}")
@@ -1100,7 +1100,7 @@ def main(exit_event: threading.Event | None = None):
       session, started = fork(run_session, ws_uri, dongle_id, conn_retries), time.monotonic()
       retry_at = math.inf
       # back off once the session ends, but reconnect right away when the network changes
-      while time.monotonic() < retry_at and get_route_source() == route_source and not exit_event.wait(0.1):
+      while time.monotonic() < retry_at and get_route_source() == route_source and not exit_event.wait(1.0):
         if not clip_worker.is_alive():
           clip_worker = fork(video_clips.worker)
         if retry_at == math.inf and not session.is_alive():
