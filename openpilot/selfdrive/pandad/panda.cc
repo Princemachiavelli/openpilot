@@ -124,6 +124,12 @@ void Panda::set_can_fd_auto(uint16_t bus, bool enabled) {
   handle->control_write(0xe8, bus, enabled);
 }
 
+bool Panda::set_clock_source_period_tenths_ms(uint16_t period_tenths_ms) {
+  uint16_t applied = 0;
+  int ret = handle->control_read(0xe9, period_tenths_ms, 0, (unsigned char *)&applied, sizeof(applied));
+  return (ret == (int)sizeof(applied)) && (applied >= 500U) && (applied <= 512U);
+}
+
 
 static uint8_t len_to_dlc(uint8_t len) {
   if (len <= 8) {

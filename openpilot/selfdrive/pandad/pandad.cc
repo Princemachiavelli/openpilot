@@ -392,10 +392,50 @@ void process_peripheral_state(Panda *panda, PubMaster *pm, bool no_fan_control, 
   }
 }
 
+struct FsyncPhasePll {
+  std::array<double, 9> err_win{};
+  size_t count = 0;
+  size_t idx = 0;
+
+  void reset() { count = 0; idx = 0; }
+
+  uint16_t step(double age_s, double target_lead_s, double period_s) {
+    // Signed phase error in [-period_s/2, +period_s/2]; 9-frame median (0.45 s) rejects
+    // 4 Hz dm_fused GPU spikes (at most 2 of 9 frames) and normal +-1.5 ms modelExec jitter.
+    const double err_s = std::remainder(age_s - target_lead_s, period_s);
+    err_win[idx] = err_s;
+    idx = (idx + 1U) % err_win.size();
+    if (count < err_win.size()) {
+      count++;
+      if (count < err_win.size()) return 500U;
+    }
+    auto sorted = err_win;
+    std::sort(sorted.begin(), sorted.end());
+    const double med_err_s = sorted[4];
+    double delay_s = (med_err_s >= 0.0) ? med_err_s : (med_err_s + period_s);
+    // Wide late deadband (-2.5 ms) prevents one-sided delay-only wrap-around cycle slips
+    // when real modelExec fluctuates +-1.5..2.0 ms; early deadband (+0.6 ms) holds 50.0 ms.
+    constexpr double kEarlyDeadbandS = 0.0006;
+    constexpr double kLateDeadbandS = 0.0025;
+    if (delay_s <= kEarlyDeadbandS || delay_s >= (period_s - kLateDeadbandS)) {
+      return 500U;
+    }
+    // Gentle overdamped gain (0.08 ms per 1.0 ms error, max +0.4 ms/frame) for zero overshoot.
+    const long extra = std::clamp(std::lround((delay_s * 1000.0) * 0.8), 1L, 4L);
+    return static_cast<uint16_t>(500L + extra);
+  }
+};
+
 void pandad_run(Panda *panda) {
   const bool no_fan_control = getenv("NO_FAN_CONTROL") != nullptr;
   const bool spoofing_started = getenv("STARTED") != nullptr;
   const bool fake_send = getenv("FAKESEND") != nullptr;
+  const bool fsync_pll_env = (getenv("NIXPILOT_PANDA_FSYNC_PLL") != nullptr &&
+                              std::string(getenv("NIXPILOT_PANDA_FSYNC_PLL")) == "1");
+  const double fsync_lead_s = getenv("NIXPILOT_PANDA_FSYNC_PLL_LEAD_MS")
+    ? std::clamp(atof(getenv("NIXPILOT_PANDA_FSYNC_PLL_LEAD_MS")), 0.5, 4.0) * 1e-3 : 0.0025;
+  const double fsync_period_s = getenv("NIXPILOT_PANDA_FSYNC_PLL_PERIOD_MS")
+    ? std::clamp(atof(getenv("NIXPILOT_PANDA_FSYNC_PLL_PERIOD_MS")), 5.0, 20.0) * 1e-3 : 0.01;
 
   // Start helper thread for event-driven sendcan.
   std::thread send_thread(can_send_thread, panda, fake_send);
@@ -424,6 +464,19 @@ void pandad_run(Panda *panda) {
   };
   constexpr double kModelTargetOffsetS = 0.0015;  // fire ~1.5 ms after modelV2 so plannerd finishes longitudinalPlan
   constexpr double kCtrlPeriodS = 0.01;
+  bool fsync_pll_supported = false;
+  uint16_t last_fsync_tenths = 500U;
+  double last_model_rx_s = 0.0;
+  FsyncPhasePll fsync_pll;
+  if (fsync_pll_env) {
+    if (panda->set_clock_source_period_tenths_ms(500U)) {
+      fsync_pll_supported = true;
+      LOGW("pandad: hardware TIM1/TIM8 FSYNC PLL enabled (lead=%.1f ms, period=%.1f ms)",
+           fsync_lead_s * 1e3, fsync_period_s * 1e3);
+    } else {
+      LOGW("pandad: 0xe9 FSYNC period control unsupported by panda FW; falling back to soft PLL");
+    }
+  }
 
   // Main loop: receive CAN first, then process lower priority panda and peripheral state.
   while (!do_exit) {
@@ -432,17 +485,40 @@ void pandad_run(Panda *panda) {
       can_recv(panda, &pm);
     }
 
-    // Soft-PLL phase alignment of the 100 Hz control tick to 20 Hz modelV2 arrival.
+    // Hardware TIM1/TIM8 FSYNC PLL (when enabled & supported) or soft-PLL 100 Hz phase alignment.
     if (is_onroad) {
       model_sm.update(0);
       if (model_sm.updated("modelV2")) {
         const double now_s = seconds_since_boot();
+        last_model_rx_s = now_s;
         const double model_s = model_sm["modelV2"].getLogMonoTime() * 1e-9;
         const double age_s = now_s - model_s;
         if (age_s >= 0.0 && age_s < 0.05) {
-          const double phase_err = std::remainder(age_s - kModelTargetOffsetS, kCtrlPeriodS);
-          rk.nudgePhase(-phase_err);
+          if (fsync_pll_supported) {
+            const uint16_t target_tenths = fsync_pll.step(age_s, fsync_lead_s, fsync_period_s);
+            if (target_tenths != last_fsync_tenths) {
+              if (panda->set_clock_source_period_tenths_ms(target_tenths)) {
+                last_fsync_tenths = target_tenths;
+              } else {
+                LOGW("pandad: 0xe9 FSYNC period write failed; falling back to soft PLL");
+                fsync_pll_supported = false;
+              }
+            }
+          } else {
+            const double phase_err = std::remainder(age_s - kModelTargetOffsetS, kCtrlPeriodS);
+            rk.nudgePhase(-phase_err);
+          }
         }
+      } else if (fsync_pll_supported && (seconds_since_boot() - last_model_rx_s) > 0.5) {
+        fsync_pll.reset();
+        if (last_fsync_tenths != 500U && panda->set_clock_source_period_tenths_ms(500U)) {
+          last_fsync_tenths = 500U;
+        }
+      }
+    } else if (fsync_pll_supported) {
+      fsync_pll.reset();
+      if (last_fsync_tenths != 500U && panda->set_clock_source_period_tenths_ms(500U)) {
+        last_fsync_tenths = 500U;
       }
     }
 
@@ -489,6 +565,11 @@ void pandad_run(Panda *panda) {
     }
 
     rk.keepTime();
+  }
+
+  // Restore nominal 50.0 ms (20.000 Hz) FSYNC period on exit
+  if (fsync_pll_supported && last_fsync_tenths != 500U) {
+    panda->set_clock_source_period_tenths_ms(500U);
   }
 
   // Close relay on exit to prevent a fault
