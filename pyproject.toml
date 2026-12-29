@@ -38,8 +38,6 @@ dependencies = [
   "PyJWT[crypto]",
   "websocket_client",
 
-  # joystickd
-  "inputs",
 
   # these should be removed
   "setproctitle",
@@ -59,6 +57,7 @@ testing = [
 
 tools = [
   "matplotlib",
+  "evdev; sys_platform == 'linux'",
 
   # LFS uploads (lfs.py pre-push)
   "hf-xet==1.7.0",
