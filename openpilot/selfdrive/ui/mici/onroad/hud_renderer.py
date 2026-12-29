@@ -213,6 +213,7 @@ class HudRenderer(Widget):
       self._draw_set_speed(rect)
 
     self._draw_mapd_hud(rect)
+    self._draw_mads_badge(rect)
     self._draw_model_source(rect)
 
   def render_steering_wheel(self, rect: rl.Rectangle) -> None:
@@ -356,3 +357,24 @@ class HudRenderer(Widget):
       py = rect.y + rect.height - ph - 12
       rl.draw_rectangle_rounded(rl.Rectangle(px, py, pw, ph), 0.45, 8, rl.Color(0, 0, 0, 150))
       rl.draw_text_ex(self._font_semi_bold, label, rl.Vector2(px + 9, py + 4), 20, 0, rl.Color(255, 255, 255, 225))
+
+  def _draw_mads_badge(self, rect: rl.Rectangle) -> None:
+    if ui_state.CP is None or not (ui_state.CP.alternativeExperience & 4):
+      return
+    sm = ui_state.sm
+    if not ui_state.received_since_started("carControl"):
+      return
+    cc = sm["carControl"]
+    if not cc.enabled:
+      return
+    lat_active = bool(cc.latActive)
+    acc_active = bool(sm["carState"].cruiseState.enabled) if ui_state.received_since_started("carState") else False
+    label = "MADS+ACC" if (lat_active and acc_active) else ("MADS" if lat_active else "MADS PAUSE")
+    bg = rl.Color(25, 165, 70, 210) if lat_active else rl.Color(45, 45, 45, 195)
+    fg = rl.Color(255, 255, 255, 240) if lat_active else rl.Color(210, 210, 210, 220)
+    sz = measure_text_cached(self._font_semi_bold, label, 16)
+    pw, ph = sz.x + 16, 26
+    px = rect.x + 14
+    py = rect.y + rect.height - ph - 12
+    rl.draw_rectangle_rounded(rl.Rectangle(px, py, pw, ph), 0.45, 8, bg)
+    rl.draw_text_ex(self._font_semi_bold, label, rl.Vector2(px + 8, py + 5), 16, 0, fg)

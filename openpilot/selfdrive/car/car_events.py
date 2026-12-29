@@ -26,7 +26,7 @@ class CarEvents:
     if self.CP.brand in ('body', 'mock'):
       return Events()
 
-    events = self.create_common_events(CS, CS_prev)
+    events = self.create_common_events(CS, CS_prev, CC)
 
     if self.CP.brand == 'chrysler':
       # Low speed steer alert hysteresis logic
@@ -93,10 +93,11 @@ class CarEvents:
 
     return events
 
-  def create_common_events(self, CS: structs.CarState, CS_prev: car.CarState):
+  def create_common_events(self, CS: structs.CarState, CS_prev: car.CarState, CC: car.CarControl = None):
     events = Events()
 
     CI = interfaces[self.CP.carFingerprint]
+    always_on_lateral = bool(self.CP.alternativeExperience & 4)
     # TODO: cleanup the honda-specific logic
     pcm_enable = self.CP.pcmCruise and self.CP.brand != 'honda'
     # TODO: on some hyundai cars, the cancel button is also the pause/resume button,
@@ -109,7 +110,9 @@ class CarEvents:
       events.add(EventName.seatbeltNotLatched)
     if CS.gearShifter != GearShifter.drive and CS.gearShifter not in CI.DRIVABLE_GEARS:
       events.add(EventName.wrongGear)
-    if CS.gearShifter == GearShifter.reverse:
+      if always_on_lateral and not CS.cruiseState.enabled:
+        events.add(EventName.pcmDisable)
+    if CS.gearShifter == GearShifter.reverse and not (always_on_lateral and not CS.cruiseState.enabled and CC is not None and CC.enabled):
       events.add(EventName.reverseGear)
     if not CS.cruiseState.available:
       events.add(EventName.wrongCarMode)
@@ -139,7 +142,7 @@ class CarEvents:
       events.add(EventName.steerOverride)
     if CS.steeringDisengage and not CS_prev.steeringDisengage:
       events.add(EventName.steerDisengage)
-    if CS.brakePressed and CS.standstill:
+    if CS.brakePressed and CS.standstill and not always_on_lateral:
       events.add(EventName.preEnableStandstill)
     if CS.gasPressed:
       events.add(EventName.gasPressedOverride)
@@ -182,7 +185,10 @@ class CarEvents:
     # we engage when pcm is active (rising edge)
     # enabling can optionally be blocked by the car interface
     if pcm_enable:
-      if CS.cruiseState.enabled and not CS_prev.cruiseState.enabled and not CS.blockPcmEnable:
+      if always_on_lateral:
+        if not CS.cruiseState.available:
+          events.add(EventName.pcmDisable)
+      elif CS.cruiseState.enabled and not CS_prev.cruiseState.enabled and not CS.blockPcmEnable:
         events.add(EventName.pcmEnable)
       elif not CS.cruiseState.enabled:
         events.add(EventName.pcmDisable)

@@ -61,6 +61,8 @@ class SelfdriveD:
       self.CP = CP
 
     self.car_events = CarEvents(self.CP)
+    self.always_on_lateral = bool(self.CP.alternativeExperience & 4)
+    self.mads_reenable_cooldown = 0
 
     self.pose_calibrator = PoseCalibrator()
     self.calibrated_pose: Pose | None = None
@@ -254,15 +256,16 @@ class SelfdriveD:
           self.events.add(EventName.pcmEnable)
 
       # Disable on rising edge of accelerator or brake. Also disable on brake when speed > 0
-      if (CS.gasPressed and not self.CS_prev.gasPressed and self.disengage_on_accelerator) or \
-        (CS.brakePressed and (not self.CS_prev.brakePressed or not CS.standstill)) or \
-        (CS.regenBraking and (not self.CS_prev.regenBraking or not CS.standstill)):
-        self.events.add(EventName.pedalPressed)
+      if not self.always_on_lateral:
+        if (CS.gasPressed and not self.CS_prev.gasPressed and self.disengage_on_accelerator) or \
+          (CS.brakePressed and (not self.CS_prev.brakePressed or not CS.standstill)) or \
+          (CS.regenBraking and (not self.CS_prev.regenBraking or not CS.standstill)):
+          self.events.add(EventName.pedalPressed)
 
       # Audible alert when stock cruise was already on at startup, since openpilot will cancel it
       if not self.startup_cruise_checked:
         self.startup_cruise_checked = True
-        if CS.cruiseState.enabled and not self.events.contains(ET.ENABLE) and not REPLAY:
+        if CS.cruiseState.enabled and not self.always_on_lateral and not self.events.contains(ET.ENABLE) and not REPLAY:
           self.events.add(EventName.startupCruiseCanceled)
 
     # Create events for temperature, disk space, and memory
@@ -426,7 +429,8 @@ class SelfdriveD:
 
     if not REPLAY:
       # Check for mismatch between openpilot and car's PCM
-      cruise_mismatch = CS.cruiseState.enabled and (not self.enabled or not self.CP.pcmCruise)
+      mads_stock_long = self.always_on_lateral and not self.CP.openpilotLongitudinalControl
+      cruise_mismatch = CS.cruiseState.enabled and (not self.enabled or not self.CP.pcmCruise) and not mads_stock_long
       self.cruise_mismatch_counter = self.cruise_mismatch_counter + 1 if cruise_mismatch else 0
       if self.cruise_mismatch_counter > int(6. / DT_CTRL):
         self.events.add(EventName.cruiseMismatch)
@@ -473,6 +477,20 @@ class SelfdriveD:
         self.personality = (self.personality - 1) % 3
         self.params.put('LongitudinalPersonality', self.personality)
         self.events.add(EventName.personalityChanged)
+
+    # Always-on lateral (MADS): engage whenever Cruise Main is on and no entry/disable blockers exist.
+    # After a SOFT_DISABLE / IMMEDIATE_DISABLE, hold a 5 s cooldown so transient alerts (e.g. lowMemory)
+    # cannot oscillate disable <-> re-enable every second.
+    if self.always_on_lateral:
+      if self.events.contains(ET.SOFT_DISABLE) or self.events.contains(ET.IMMEDIATE_DISABLE):
+        self.mads_reenable_cooldown = int(5.0 / DT_CTRL)
+      elif self.mads_reenable_cooldown > 0:
+        self.mads_reenable_cooldown -= 1
+      if CS.canValid and self.initialized and self.mads_reenable_cooldown == 0:
+        if CS.cruiseState.available and not self.enabled and not CS.blockPcmEnable and \
+           not self.events.contains(ET.NO_ENTRY) and not self.events.contains(ET.SOFT_DISABLE) and \
+           not self.events.contains(ET.IMMEDIATE_DISABLE):
+          self.events.add(EventName.pcmEnable)
 
   def data_sample(self):
     _car_state = messaging.recv_one(self.car_state_sock)
@@ -527,6 +545,8 @@ class SelfdriveD:
     if self.enabled and any(not ps.controlsAllowed for ps in self.sm['pandaStates']
            if ps.safetyModel not in IGNORED_SAFETY_MODES):
       self.mismatch_counter += 1
+    elif self.always_on_lateral:
+      self.mismatch_counter = 0
 
     return CS
 

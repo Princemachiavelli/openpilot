@@ -25,6 +25,12 @@ class DrivingLayoutMici(NavScroller):
                                  description="Warn when you drift across a detected lane line.\n" +
                                              "Only above 31 mph (50 km/h), with no turn signal.")
     always_on_dm_toggle = BigParamControl("always-on driver monitor", "AlwaysOnDM", description="Monitor the driver even when openpilot is not engaged.")
+    self._always_on_lateral_toggle = BigParamControl("always-on lateral", "AlwaysOnLateral", toggle_callback=restart_needed_callback,
+                                                     description="Keep openpilot steering active while Cruise Main is on, including through braking and stops.")
+    self._always_on_lateral_toggle.set_visible(lambda: ui_state.CP is None or (
+      ui_state.CP.brand == "subaru" and not ui_state.has_longitudinal_control and
+      bool(ui_state.CP.safetyConfigs) and bool(ui_state.CP.safetyConfigs[0].safetyParam & 32)
+    ))
     enable_openpilot = BigParamControl("enable openpilot", "OpenpilotEnabledToggle", toggle_callback=restart_needed_callback,
                                        description="Enable to use openpilot driver assistance.\n" +
                                                    "Disable to use your car's stock driver assistance.")
@@ -32,6 +38,7 @@ class DrivingLayoutMici(NavScroller):
     self._scroller.add_widgets([
       self._personality_toggle,
       self._initial_cruise_speed,
+      self._always_on_lateral_toggle,
       always_on_dm_toggle,
       ldw_toggle,
       enable_openpilot,
@@ -39,11 +46,13 @@ class DrivingLayoutMici(NavScroller):
 
     # Toggle lists
     self._refresh_toggles = (
+      ("AlwaysOnLateral", self._always_on_lateral_toggle),
       ("IsLdwEnabled", ldw_toggle),
       ("AlwaysOnDM", always_on_dm_toggle),
       ("OpenpilotEnabledToggle", enable_openpilot),
     )
 
+    self._always_on_lateral_toggle.set_enabled(lambda: not ui_state.engaged)
     enable_openpilot.set_enabled(lambda: not ui_state.engaged)
     always_on_dm_toggle.set_enabled(not ui_state.params.get_bool("AlwaysOnDMLock"))
 
