@@ -15,12 +15,14 @@ def dmonitoringd_thread():
   DM = DriverMonitoring(rhd_saved=params.get_bool("IsRhdDetected"), always_on=params.get_bool("AlwaysOnDM"))
   demo_mode=False
 
-  # 20Hz <- dmonitoringmodeld
+  # 4Hz <- dmonitoringmodeld
+  step_count = 0
   while True:
-    sm.update()
+    sm.update(500)
     if not sm.updated['driverStateV2']:
       # iterate when model has new output
       continue
+    step_count += 1
 
     valid = sm.all_checks()
     if demo_mode and sm.valid['driverStateV2']:
@@ -33,12 +35,12 @@ def dmonitoringd_thread():
     pm.send('driverMonitoringState', dat)
 
     # load live always-on toggle
-    if sm['driverStateV2'].frameId % 40 == 1:
+    if step_count % 8 == 1:
       DM.always_on = params.get_bool("AlwaysOnDM")
       demo_mode = params.get_bool("IsDriverViewEnabled")
 
     # save rhd virtual toggle every 5 mins
-    if (sm['driverStateV2'].frameId % 6000 == 0 and not demo_mode and
+    if (step_count % 1200 == 0 and not demo_mode and
      DM.wheelpos_offsetter.filtered_stat.n > DM.settings._WHEELPOS_FILTER_MIN_COUNT and
      DM.wheel_on_right == (DM.wheelpos_offsetter.filtered_stat.M > DM.settings._WHEELPOS_THRESHOLD)):
       params.put_bool("IsRhdDetected", DM.wheel_on_right)

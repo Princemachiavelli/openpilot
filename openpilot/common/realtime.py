@@ -14,7 +14,7 @@ from openpilot.common.hardware import PC
 DT_CTRL = 0.01  # controlsd
 DT_MDL = 0.05  # model
 DT_HW = 0.5  # hardwared and manager
-DT_DMON = 0.05  # driver monitoring
+DT_DMON = 0.25  # driver monitoring (4 Hz decimated on mainline Adreno 630)
 
 
 class Priority:
