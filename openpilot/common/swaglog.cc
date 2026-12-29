@@ -12,7 +12,7 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
-#include "json11/json11.hpp"
+#include "nlohmann/json.hpp"
 #include "common/version.h"
 #include "common/hardware/hw.h"
 
@@ -25,9 +25,6 @@ public:
     addr.sun_family = AF_UNIX;
     strncpy(addr.sun_path, Path::swaglog_ipc().c_str(), sizeof(addr.sun_path) - 1);
 
-    // workaround for https://github.com/dropbox/json11/issues/38
-    setlocale(LC_NUMERIC, "C");
-
     print_level = CLOUDLOG_WARNING;
     if (const char* print_lvl = getenv("LOGPRINT")) {
       if (strcmp(print_lvl, "debug") == 0) {
@@ -39,7 +36,7 @@ public:
       }
     }
 
-    ctx_j = json11::Json::object{};
+    ctx_j = nlohmann::json::object();
     if (char* dongle_id = getenv("DONGLE_ID")) {
       ctx_j["dongle_id"] = dongle_id;
     }
@@ -77,13 +74,13 @@ public:
   int sock = -1;
   struct sockaddr_un addr = {};
   int print_level;
-  json11::Json::object ctx_j;
+  nlohmann::json ctx_j;
 };
 
 static void cloudlog_common(int levelnum, const char* filename, int lineno, const char* func, char* msg_buf) {
   static SwaglogState s;
 
-  json11::Json::object log_j = json11::Json::object {
+  nlohmann::json log_j = {
     {"ctx", s.ctx_j},
     {"levelnum", levelnum},
     {"filename", filename},
@@ -95,7 +92,7 @@ static void cloudlog_common(int levelnum, const char* filename, int lineno, cons
 
   std::string log_s;
   log_s += (char)levelnum;
-  ((json11::Json)log_j).dump(log_s);
+  log_s += log_j.dump();
   s.log(levelnum, filename, lineno, func, msg_buf, log_s);
 
   free(msg_buf);

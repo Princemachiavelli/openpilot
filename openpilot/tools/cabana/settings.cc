@@ -26,7 +26,7 @@
 
 #include <type_traits>
 
-#include "json11/json11.hpp"
+#include "nlohmann/json.hpp"
 #include "tools/cabana/utils/util.h"
 
 Settings settings;
@@ -38,7 +38,7 @@ std::filesystem::path settingsFile() {
 }
 
 struct LoadedSettings {
-  json11::Json::object values;
+  nlohmann::json values = nlohmann::json::object();
   bool exists = false;
   bool valid = true;
 };
@@ -67,13 +67,12 @@ LoadedSettings loadSettings() {
   if (!input) return {};
 
   const std::string contents{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
-  std::string error;
-  auto settings_json = json11::Json::parse(contents, error);
-  if (!error.empty() || !settings_json.is_object()) {
-    fprintf(stderr, "failed to read Cabana settings %s%s%s\n", settingsFile().c_str(), error.empty() ? "" : ": ", error.c_str());
+  auto settings_json = nlohmann::json::parse(contents, nullptr, false);
+  if (settings_json.is_discarded() || !settings_json.is_object()) {
+    fprintf(stderr, "failed to read Cabana settings %s\n", settingsFile().c_str());
     return {.exists = true, .valid = false};
   }
-  return {.values = settings_json.object_items(), .exists = true};
+  return {.values = std::move(settings_json), .exists = true};
 }
 
 bool ensureSettingsDirectory() {
@@ -98,9 +97,9 @@ bool writeAll(int fd, const std::string &data) {
   return true;
 }
 
-bool saveSettings(const json11::Json::object &settings_json) {
+bool saveSettings(const nlohmann::json &settings_json) {
   const auto path = settingsFile();
-  const std::string contents = json11::Json(settings_json).dump();
+  const std::string contents = settings_json.dump();
   std::string temporary_path = path.string() + ".tmp.XXXXXX";
   int fd = mkstemp(temporary_path.data());
   if (fd < 0) {
@@ -393,41 +392,41 @@ void readLegacySetting(const LegacySettings &legacy_settings, const char *key, s
 }
 
 template <typename T>
-void readSetting(const json11::Json::object &settings_json, const char *key, T &value) {
+void readSetting(const nlohmann::json &settings_json, const char *key, T &value) {
   auto it = settings_json.find(key);
   if (it == settings_json.end()) return;
 
   if constexpr (std::is_same_v<T, bool>) {
-    if (it->second.is_bool()) value = it->second.bool_value();
+    if (it->is_boolean()) value = it->get<bool>();
   } else if constexpr (std::is_integral_v<T>) {
-    if (it->second.is_number()) value = it->second.int_value();
+    if (it->is_number()) value = static_cast<T>(it->get<int>());
   } else if constexpr (std::is_enum_v<T>) {
-    if (it->second.is_number()) value = static_cast<T>(it->second.int_value());
+    if (it->is_number()) value = static_cast<T>(it->get<int>());
   }
 }
 
-void readSetting(const json11::Json::object &settings_json, const char *key, std::string &value) {
+void readSetting(const nlohmann::json &settings_json, const char *key, std::string &value) {
   auto it = settings_json.find(key);
-  if (it != settings_json.end() && it->second.is_string()) value = it->second.string_value();
+  if (it != settings_json.end() && it->is_string()) value = it->get<std::string>();
 }
 
-void readSetting(const json11::Json::object &settings_json, const char *key, std::vector<std::string> &value) {
+void readSetting(const nlohmann::json &settings_json, const char *key, std::vector<std::string> &value) {
   auto it = settings_json.find(key);
-  if (it == settings_json.end() || !it->second.is_array()) return;
+  if (it == settings_json.end() || !it->is_array()) return;
 
   std::vector<std::string> stored;
-  for (const auto &item : it->second.array_items()) {
+  for (const auto &item : *it) {
     if (!item.is_string()) return;
-    stored.push_back(item.string_value());
+    stored.push_back(item.get<std::string>());
   }
   value = std::move(stored);
 }
 
-void readSetting(const json11::Json::object &settings_json, const char *key, std::vector<uint8_t> &value) {
+void readSetting(const nlohmann::json &settings_json, const char *key, std::vector<uint8_t> &value) {
   auto it = settings_json.find(key);
-  if (it == settings_json.end() || !it->second.is_string()) return;
+  if (it == settings_json.end() || !it->is_string()) return;
 
-  const auto &hex = it->second.string_value();
+  const auto hex = it->get<std::string>();
   if (hex.size() % 2 == 0 && std::all_of(hex.begin(), hex.end(), [](unsigned char c) { return std::isxdigit(c); })) {
     value.clear();
     value.reserve(hex.size() / 2);
@@ -438,7 +437,7 @@ void readSetting(const json11::Json::object &settings_json, const char *key, std
 }
 
 template <typename T>
-void writeSetting(json11::Json::object &settings_json, const char *key, const T &value) {
+void writeSetting(nlohmann::json &settings_json, const char *key, const T &value) {
   if constexpr (std::is_same_v<T, bool>) {
     settings_json[key] = value;
   } else if constexpr (std::is_integral_v<T> || std::is_enum_v<T>) {
@@ -446,15 +445,15 @@ void writeSetting(json11::Json::object &settings_json, const char *key, const T 
   }
 }
 
-void writeSetting(json11::Json::object &settings_json, const char *key, const std::string &value) {
+void writeSetting(nlohmann::json &settings_json, const char *key, const std::string &value) {
   settings_json[key] = value;
 }
 
-void writeSetting(json11::Json::object &settings_json, const char *key, const std::vector<std::string> &value) {
+void writeSetting(nlohmann::json &settings_json, const char *key, const std::vector<std::string> &value) {
   settings_json[key] = value;
 }
 
-void writeSetting(json11::Json::object &settings_json, const char *key, const std::vector<uint8_t> &value) {
+void writeSetting(nlohmann::json &settings_json, const char *key, const std::vector<uint8_t> &value) {
   static const char digits[] = "0123456789abcdef";
   std::string hex;
   hex.reserve(value.size() * 2);
@@ -513,9 +512,7 @@ Settings::Settings() {
   if (theme != LIGHT_THEME && theme != DARK_THEME) theme = LIGHT_THEME;
 }
 
-// Must be called before main() returns: json11's internal statistics are constructed on first
-// use at runtime, so they are destroyed before this pre-main global. Saving from ~Settings
-// would use them after destruction and corrupt the heap.
+// Must be called before main() returns so settings are persisted cleanly before teardown.
 void Settings::save() {
   if (!ensureSettingsDirectory()) return;
 

@@ -11,7 +11,7 @@
 #include <stdexcept>
 #include <unistd.h>
 
-#include "json11/json11.hpp"
+#include "nlohmann/json.hpp"
 
 namespace fs = std::filesystem;
 
@@ -162,9 +162,7 @@ PythonEvalResult evaluate_custom_python_series(const AppSession &session,
     write_text_file(globals_path, spec.globals_code);
     write_text_file(code_path, spec.function_code);
 
-    json11::Json::array paths_json(session.route_data.paths.begin(), session.route_data.paths.end());
-    json11::Json::array additional_json(spec.additional_sources.begin(), spec.additional_sources.end());
-    json11::Json::array series_json;
+    nlohmann::json series_json = nlohmann::json::array();
     size_t series_index = 0;
     for (const std::string &path : referenced_paths) {
       const RouteSeries *series = app_find_route_series(session, path);
@@ -176,13 +174,13 @@ PythonEvalResult evaluate_custom_python_series(const AppSession &session,
       const fs::path value_path = temp_dir / (prefix + ".v.bin");
       write_binary_vector(time_path, series->times);
       write_binary_vector(value_path, series->values);
-      series_json.push_back(json11::Json::object{
+      series_json.push_back({
         {"path", path}, {"t", time_path.string()}, {"v", value_path.string()}});
     }
-    const json11::Json manifest_json = json11::Json::object{
-      {"paths", std::move(paths_json)},
+    const nlohmann::json manifest_json = {
+      {"paths", session.route_data.paths},
       {"linked_source", spec.linked_source},
-      {"additional_sources", std::move(additional_json)},
+      {"additional_sources", spec.additional_sources},
       {"series", std::move(series_json)},
     };
     write_text_file(manifest_path, manifest_json.dump());

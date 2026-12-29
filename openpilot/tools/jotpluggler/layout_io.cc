@@ -6,7 +6,7 @@
 #include <sstream>
 #include <stdexcept>
 
-#include "json11/json11.hpp"
+#include "nlohmann/json.hpp"
 
 namespace fs = std::filesystem;
 
@@ -21,8 +21,8 @@ std::string curve_color_hex(const std::array<uint8_t, 3> &color) {
   return hex.str();
 }
 
-json11::Json curve_to_json(const Curve &curve) {
-  json11::Json::object obj = {
+nlohmann::json curve_to_json(const Curve &curve) {
+  nlohmann::json obj = {
     {"name", curve.name},
     {"color", curve_color_hex(curve.color)},
   };
@@ -37,13 +37,9 @@ json11::Json curve_to_json(const Curve &curve) {
     obj["offset"] = curve.value_offset;
   }
   if (curve.custom_python.has_value()) {
-    json11::Json::array additional_sources;
-    for (const std::string &path : curve.custom_python->additional_sources) {
-      additional_sources.push_back(path);
-    }
-    obj["custom_python"] = json11::Json::object{
+    obj["custom_python"] = {
       {"linked_source", curve.custom_python->linked_source},
-      {"additional_sources", additional_sources},
+      {"additional_sources", curve.custom_python->additional_sources},
       {"globals_code", curve.custom_python->globals_code},
       {"function_code", curve.custom_python->function_code},
     };
@@ -51,13 +47,13 @@ json11::Json curve_to_json(const Curve &curve) {
   return obj;
 }
 
-json11::Json workspace_node_to_json(const WorkspaceNode &node, const WorkspaceTab &tab) {
+nlohmann::json workspace_node_to_json(const WorkspaceNode &node, const WorkspaceTab &tab) {
   if (node.is_pane) {
     if (node.pane_index < 0 || node.pane_index >= static_cast<int>(tab.panes.size())) {
       return nullptr;
     }
     const Pane &pane = tab.panes[static_cast<size_t>(node.pane_index)];
-    json11::Json::object obj = {
+    nlohmann::json obj = {
       {"title", pane.title.empty() ? std::string("...") : pane.title},
     };
     if (pane.kind == PaneKind::Map) {
@@ -69,45 +65,45 @@ json11::Json workspace_node_to_json(const WorkspaceNode &node, const WorkspaceTa
       obj["camera_view"] = camera_view_spec(pane.camera_view).layout_name;
     }
     if (pane.range.valid) {
-      obj["range"] = json11::Json::object{
+      obj["range"] = {
         {"left", pane.range.left}, {"right", pane.range.right},
         {"top", pane.range.top}, {"bottom", pane.range.bottom},
       };
     }
     if (pane.range.has_y_limit_min || pane.range.has_y_limit_max) {
-      json11::Json::object limits;
+      nlohmann::json limits = nlohmann::json::object();
       if (pane.range.has_y_limit_min) {
         limits["min"] = pane.range.y_limit_min;
       }
       if (pane.range.has_y_limit_max) {
         limits["max"] = pane.range.y_limit_max;
       }
-      obj["y_limits"] = limits;
+      obj["y_limits"] = std::move(limits);
     }
-    json11::Json::array curves;
+    nlohmann::json curves = nlohmann::json::array();
     for (const Curve &curve : pane.curves) {
       if (!curve.runtime_only) {
         curves.push_back(curve_to_json(curve));
       }
     }
-    obj["curves"] = curves;
+    obj["curves"] = std::move(curves);
     return obj;
   }
 
   if (node.children.empty()) return nullptr;
-  json11::Json::array sizes;
+  nlohmann::json sizes = nlohmann::json::array();
   for (size_t i = 0; i < node.children.size(); ++i) {
     sizes.push_back(i < node.sizes.size() ? static_cast<double>(node.sizes[i])
                                           : 1.0 / static_cast<double>(node.children.size()));
   }
-  json11::Json::array children;
+  nlohmann::json children = nlohmann::json::array();
   for (const WorkspaceNode &child : node.children) {
     children.push_back(workspace_node_to_json(child, tab));
   }
-  return json11::Json::object{
+  return {
     {"split", node.orientation == SplitOrientation::Horizontal ? "horizontal" : "vertical"},
-    {"sizes", sizes},
-    {"children", children},
+    {"sizes", std::move(sizes)},
+    {"children", std::move(children)},
   };
 }
 
@@ -115,16 +111,16 @@ json11::Json workspace_node_to_json(const WorkspaceNode &node, const WorkspaceTa
 
 void save_layout_json(const SketchLayout &layout, const fs::path &path) {
   ensure_parent_dir(path);
-  json11::Json::array tabs;
+  nlohmann::json tabs = nlohmann::json::array();
   for (const WorkspaceTab &tab : layout.tabs) {
-    tabs.push_back(json11::Json::object{
+    tabs.push_back({
       {"name", tab.tab_name},
       {"root", workspace_node_to_json(tab.root, tab)},
     });
   }
-  const json11::Json root = json11::Json::object{
+  const nlohmann::json root = {
     {"current_tab_index", std::clamp(layout.current_tab_index, 0, std::max(0, static_cast<int>(layout.tabs.size()) - 1))},
-    {"tabs", tabs},
+    {"tabs", std::move(tabs)},
   };
   write_file_or_throw(path, root.dump() + "\n");
 }

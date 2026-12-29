@@ -5,18 +5,17 @@
 #include <ctime>
 #include <thread>
 
-#include "json11/json11.hpp"
+#include "nlohmann/json.hpp"
 #include "tools/replay/py_tools.h"
 
 namespace routes {
 
 std::pair<bool, int> checkApiResponse(const std::string &result) {
   if (result.empty()) return {false, 500};
-  std::string err;
-  auto doc = json11::Json::parse(result, err);
-  if (!err.empty()) return {false, 500};
-  if (doc.is_object() && doc["error"].is_string()) {
-    return {false, doc["error"].string_value() == "unauthorized" ? 401 : 500};
+  auto doc = nlohmann::json::parse(result, nullptr, false);
+  if (doc.is_discarded()) return {false, 500};
+  if (doc.is_object() && doc.contains("error") && doc["error"].is_string()) {
+    return {false, doc["error"].get<std::string>() == "unauthorized" ? 401 : 500};
   }
   return {true, 0};
 }
@@ -58,11 +57,12 @@ std::string formatUnixMs(int64_t ms) {
 
 std::vector<DeviceInfo> parseDevices(const std::string &json) {
   std::vector<DeviceInfo> devices;
-  std::string err;
-  auto doc = json11::Json::parse(json, err);
-  if (err.empty() && doc.is_array()) {
-    for (const auto &device : doc.array_items()) {
-      devices.push_back({device["dongle_id"].string_value()});
+  auto doc = nlohmann::json::parse(json, nullptr, false);
+  if (!doc.is_discarded() && doc.is_array()) {
+    for (const auto &device : doc) {
+      if (device.is_object()) {
+        devices.push_back({device.value("dongle_id", std::string())});
+      }
     }
   }
   return devices;
@@ -70,18 +70,18 @@ std::vector<DeviceInfo> parseDevices(const std::string &json) {
 
 std::vector<RouteInfo> parseRoutes(const std::string &json, bool preserved) {
   std::vector<RouteInfo> items;
-  std::string err;
-  auto doc = json11::Json::parse(json, err);
-  if (err.empty() && doc.is_array()) {
-    for (const auto &route : doc.array_items()) {
+  auto doc = nlohmann::json::parse(json, nullptr, false);
+  if (!doc.is_discarded() && doc.is_array()) {
+    for (const auto &route : doc) {
+      if (!route.is_object()) continue;
       RouteInfo info;
-      info.name = route["fullname"].string_value();
+      info.name = route.value("fullname", std::string());
       if (preserved) {
-        info.start_ms = parseIsoToUnixMs(route["start_time"].string_value());
-        info.end_ms = parseIsoToUnixMs(route["end_time"].string_value());
+        info.start_ms = parseIsoToUnixMs(route.value("start_time", std::string()));
+        info.end_ms = parseIsoToUnixMs(route.value("end_time", std::string()));
       } else {
-        info.start_ms = static_cast<int64_t>(route["start_time_utc_millis"].number_value());
-        info.end_ms = static_cast<int64_t>(route["end_time_utc_millis"].number_value());
+        info.start_ms = static_cast<int64_t>(route.value("start_time_utc_millis", 0.0));
+        info.end_ms = static_cast<int64_t>(route.value("end_time_utc_millis", 0.0));
       }
       items.push_back(std::move(info));
     }

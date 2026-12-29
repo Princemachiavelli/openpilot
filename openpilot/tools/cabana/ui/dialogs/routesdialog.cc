@@ -5,7 +5,7 @@
 #include <utility>
 #include <thread>
 
-#include "json11/json11.hpp"
+#include "nlohmann/json.hpp"
 #include "tools/replay/py_tools.h"
 #include "tools/cabana/ui/theme.h"
 
@@ -161,13 +161,12 @@ void RoutesDialog::signIn(const std::string &provider) {
     utils::runOnMainThread(utils::guarded(alive.lock(), [this, abort, result]() {
       if (*abort) return;
       auth_abort_.reset();
-      std::string error;
-      auto status = json11::Json::parse(result, error);
-      if (status["success"].bool_value()) {
+      auto status = nlohmann::json::parse(result, nullptr, false);
+      if (status.is_object() && status.value("success", false)) {
         s_.login = false;
         fetchDevices();
       } else {
-        s_.auth_error = status["error"].string_value();
+        s_.auth_error = status.is_object() ? status.value("error", std::string()) : std::string();
         if (s_.auth_error.empty()) s_.auth_error = "Could not start sign-in. Please try again.";
       }
     }));

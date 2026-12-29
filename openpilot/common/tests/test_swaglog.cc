@@ -10,7 +10,7 @@
 #include "common/hardware/hw.h"
 #include "common/swaglog.h"
 #include "common/tests/native_test.h"
-#include "json11/json11.hpp"
+#include "nlohmann/json.hpp"
 
 void test_swaglog() {
   setenv("MANAGER_DAEMON", "swaglog_test", 1);
@@ -33,16 +33,15 @@ void test_swaglog() {
   const int size = recv(sock, buffer, sizeof(buffer), 0);
   CHECK(size > 1);
   CHECK(buffer[0] == CLOUDLOG_DEBUG);
-  std::string error;
-  const auto message = json11::Json::parse(std::string(buffer + 1, size - 1), error);
-  CHECK(error.empty());
-  CHECK(message["levelnum"].int_value() == CLOUDLOG_DEBUG);
-  CHECK(message["msg"].string_value() == "native-cpp-log");
-  CHECK(message["funcname"].string_value() == "test_swaglog");
-  CHECK(message["filename"].string_value().find("test_swaglog.cc") != std::string::npos);
-  CHECK(message["ctx"]["daemon"].string_value() == "swaglog_test");
-  CHECK(message["ctx"]["dongle_id"].string_value() == "test_dongle_id");
-  CHECK(message["ctx"]["dirty"].bool_value() == false);
+  const auto message = nlohmann::json::parse(std::string(buffer + 1, size - 1), nullptr, false);
+  CHECK(!message.is_discarded());
+  CHECK(message.value("levelnum", -1) == CLOUDLOG_DEBUG);
+  CHECK(message.value("msg", std::string()) == "native-cpp-log");
+  CHECK(message.value("funcname", std::string()) == "test_swaglog");
+  CHECK(message.value("filename", std::string()).find("test_swaglog.cc") != std::string::npos);
+  CHECK(message["ctx"].value("daemon", std::string()) == "swaglog_test");
+  CHECK(message["ctx"].value("dongle_id", std::string()) == "test_dongle_id");
+  CHECK(message["ctx"].value("dirty", true) == false);
 
   CHECK(close(sock) == 0);
   CHECK(unlink(path.c_str()) == 0);

@@ -25,7 +25,7 @@ extern "C" {
 #include <vector>
 
 #include "common/util.h"
-#include "json11/json11.hpp"
+#include "nlohmann/json.hpp"
 
 namespace fs = std::filesystem;
 
@@ -724,17 +724,19 @@ std::optional<RouteBasemap> load_compressed_basemap(const fs::path &path, const 
   return deserialize_basemap_payload(raw, key);
 }
 
-std::vector<ProjectedPoint> geometry_points(const json11::Json &geometry_json) {
+std::vector<ProjectedPoint> geometry_points(const nlohmann::json &geometry_json) {
   std::vector<ProjectedPoint> points;
-  const auto items = geometry_json.array_items();
-  points.reserve(items.size());
-  for (const json11::Json &point : items) {
-    if (!point["lat"].is_number() || !point["lon"].is_number()) {
+  if (!geometry_json.is_array()) return points;
+  points.reserve(geometry_json.size());
+  for (const nlohmann::json &point : geometry_json) {
+    if (!point.is_object()) continue;
+    auto lat = point.find("lat"), lon = point.find("lon");
+    if (lat == point.end() || lon == point.end() || !lat->is_number() || !lon->is_number()) {
       continue;
     }
     points.push_back(ProjectedPoint{
-      .x = project_lon0(point["lon"].number_value()),
-      .y = project_lat0(point["lat"].number_value()),
+      .x = project_lon0(lon->get<double>()),
+      .y = project_lat0(lat->get<double>()),
     });
   }
   return points;
@@ -757,9 +759,8 @@ std::optional<RoadClass> classify_road(std::string_view highway) {
 }
 
 std::optional<RouteBasemap> parse_basemap_json(const std::string &raw, const GeoBounds &bounds, const std::string &key) {
-  std::string parse_error;
-  const json11::Json root = json11::Json::parse(raw, parse_error);
-  if (!parse_error.empty() || !root.is_object()) {
+  const nlohmann::json root = nlohmann::json::parse(raw, nullptr, false);
+  if (root.is_discarded() || !root.is_object()) {
     return std::nullopt;
   }
 
@@ -768,17 +769,26 @@ std::optional<RouteBasemap> parse_basemap_json(const std::string &raw, const Geo
   basemap.bounds = bounds;
   basemap.projected_bounds = project_bounds0(bounds);
 
-  for (const json11::Json &element : root["elements"].array_items()) {
-    if (element["type"].string_value() != "way") {
+  auto elements_it = root.find("elements");
+  if (elements_it == root.end() || !elements_it->is_array()) {
+    return basemap;
+  }
+
+  for (const nlohmann::json &element : *elements_it) {
+    if (!element.is_object() || element.value("type", std::string()) != "way") {
       continue;
     }
-    const json11::Json &tags = element["tags"];
-    const std::vector<ProjectedPoint> points = geometry_points(element["geometry"]);
+    auto geom_it = element.find("geometry");
+    if (geom_it == element.end()) continue;
+    const std::vector<ProjectedPoint> points = geometry_points(*geom_it);
     if (points.size() < 2) {
       continue;
     }
+    auto tags_it = element.find("tags");
+    const nlohmann::json empty_obj = nlohmann::json::object();
+    const nlohmann::json &tags = (tags_it != element.end() && tags_it->is_object()) ? *tags_it : empty_obj;
 
-    const std::string highway = tags["highway"].string_value();
+    const std::string highway = tags.value("highway", std::string());
     if (!highway.empty()) {
       const std::optional<RoadClass> road_class = classify_road(highway);
       if (!road_class.has_value()) {
@@ -792,8 +802,8 @@ std::optional<RouteBasemap> parse_basemap_json(const std::string &raw, const Geo
       continue;
     }
 
-    const std::string natural = tags["natural"].string_value();
-    const std::string waterway = tags["waterway"].string_value();
+    const std::string natural = tags.value("natural", std::string());
+    const std::string waterway = tags.value("waterway", std::string());
     const bool closed = points.size() >= 4
                      && std::abs(points.front().x - points.back().x) < 1.0e-6f
                      && std::abs(points.front().y - points.back().y) < 1.0e-6f;

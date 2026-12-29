@@ -4,7 +4,7 @@
 #include <filesystem>
 #include <regex>
 
-#include "json11/json11.hpp"
+#include "nlohmann/json.hpp"
 #include "common/hardware/hw.h"
 #include "tools/replay/py_tools.h"
 #include "tools/replay/replay.h"
@@ -112,16 +112,15 @@ bool Route::loadFromServer() {
   }
 
   // Check for error field in JSON response
-  std::string parse_err;
-  auto json = json11::Json::parse(result, parse_err);
-  if (!parse_err.empty()) {
+  auto json = nlohmann::json::parse(result, nullptr, false);
+  if (json.is_discarded()) {
     err_ = RouteLoadError::NetworkError;
     rWarning("Failed to parse route files response");
     return false;
   }
 
-  if (json.is_object() && json["error"].is_string()) {
-    const std::string &error = json["error"].string_value();
+  if (json.is_object() && json.contains("error") && json["error"].is_string()) {
+    const std::string error = json["error"].get<std::string>();
     if (error == "unauthorized") {
       rWarning(">> Unauthorized. Authenticate with openpilot/tools/lib/auth.py <<");
       err_ = RouteLoadError::Unauthorized;
@@ -138,12 +137,14 @@ bool Route::loadFromServer() {
   return loadFromJson(json);
 }
 
-bool Route::loadFromJson(const json11::Json &json) {
+bool Route::loadFromJson(const nlohmann::json &json) {
+  if (!json.is_object()) return false;
   const static std::regex rx(R"(\/(\d+)\/)");
-  for (const auto &value : json.object_items()) {
-    const auto &urlArray = value.second.array_items();
+  for (const auto &[_, urlArray] : json.items()) {
+    if (!urlArray.is_array()) continue;
     for (const auto &url : urlArray) {
-      std::string url_str = url.string_value();
+      if (!url.is_string()) continue;
+      std::string url_str = url.get<std::string>();
       std::smatch match;
       if (std::regex_search(url_str, match, rx)) {
         addFileToSegment(std::stoi(match[1]), url_str);

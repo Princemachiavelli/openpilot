@@ -12,7 +12,7 @@
 #include "imgui_internal.h"
 #include <GLFW/glfw3.h>
 
-#include "json11/json11.hpp"
+#include "nlohmann/json.hpp"
 #include "tools/cabana/commands.h"
 #include "tools/cabana/settings.h"
 #include "tools/cabana/ui/app.h"
@@ -79,12 +79,11 @@ void MainWindow::loadFingerprints() {
   std::ifstream json_file((executableDir() / "dbc/car_fingerprint_to_dbc.json"));
   if (!json_file) return;
   const std::string contents{std::istreambuf_iterator<char>(json_file), std::istreambuf_iterator<char>()};
-  std::string err;
-  auto doc = json11::Json::parse(contents, err);
-  if (!err.empty() || !doc.is_object()) return;
-  for (const auto &kv : doc.object_items()) {
-    if (kv.second.is_string()) {
-      fingerprint_to_dbc_.emplace(kv.first, kv.second.string_value());
+  auto doc = nlohmann::json::parse(contents, nullptr, false);
+  if (doc.is_discarded() || !doc.is_object()) return;
+  for (const auto &[key, val] : doc.items()) {
+    if (val.is_string()) {
+      fingerprint_to_dbc_.emplace(key, val.get<std::string>());
     }
   }
 }

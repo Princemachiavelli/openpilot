@@ -8,7 +8,7 @@
 #include <thread>
 #include <vector>
 
-#include "json11/json11.hpp"
+#include "nlohmann/json_fwd.hpp"
 #include "tools/replay/framereader.h"
 #include "tools/replay/logreader.h"
 #include "tools/replay/util.h"
@@ -57,7 +57,7 @@ protected:
   bool loadFromAutoSource();
   bool loadFromLocal();
   bool loadFromServer();
-  bool loadFromJson(const json11::Json &json);
+  bool loadFromJson(const nlohmann::json &json);
   void addFileToSegment(int seg_num, const std::string &file);
   RouteIdentifier route_ = {};
   std::string data_dir_;

@@ -31,7 +31,7 @@ dependencies = [
   "Cython",  # acados solver python bindings
   "comma-deps-ffmpeg",
   "comma-deps-zstd",
-  "comma-deps-json11",
+  "comma-deps-nlohmann-json",
   "comma-deps-gcc-arm-none-eabi",
 
   # athena
