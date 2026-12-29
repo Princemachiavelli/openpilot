@@ -2,6 +2,7 @@ import time
 import threading
 from collections.abc import Callable
 from enum import Enum
+from openpilot import jetlink_adapter
 from openpilot.cereal import messaging, log
 from opendbc.car.structs import car
 from openpilot.common.filter_simple import FirstOrderFilter
@@ -108,6 +109,7 @@ class UIState:
     self.usb_disconnected_ts: float | None = None
     self.usb_unknown: bool = False
     self.chestnut_state = ChestnutState.DISCONNECTED
+    self.jetlink_status = None
     self.started: bool = False
     self.ignition: bool = False
     self.recording_audio: bool = False
@@ -228,6 +230,22 @@ class UIState:
 
   def _update_chestnut_state(self) -> None:
     detected = self.sm["deviceState"].chestnutPresent
+    jl = self.jetlink_status
+    if not detected and jl is not None and jl.shown:
+      model_seen = self.received_since_started("modelV2")
+      running_big = model_seen and self.sm.alive["modelV2"] and self.sm["modelV2"].big
+      icon = jl.icon(self.started, model_seen, running_big, jl.running)
+      self.chestnut_state = {
+        "disconnected": ChestnutState.DISCONNECTED,
+        "uncompiled": ChestnutState.UNCOMPILED,
+        "loading": ChestnutState.LOADING,
+        "waiting": ChestnutState.READY,
+        "ready": ChestnutState.READY,
+        "active": ChestnutState.ACTIVE,
+        "failed": ChestnutState.FAILED,
+      }.get(icon, ChestnutState.DISCONNECTED)
+      self.usb_unknown = False
+      return
     if not self.started:
       self.chestnut_present = detected
       self.chestnut_state = (ChestnutState.FAILED if self.chestnut_alert else
@@ -270,6 +288,7 @@ class UIState:
     self.chestnut_active = self.params.get("ChestnutActive")
     self.chestnut_loading = self.params.get_bool("ChestnutLoading")
     self.chestnut_alert = any(self.params.get(k) is not None for k, a in OFFROAD_ALERTS.items() if k.startswith("Offroad_Chestnut") and a["severity"] >= 0)
+    self.jetlink_status = jetlink_adapter.hooks().status()
     now = time.monotonic()
     if cable_connected():
       self.usb_disconnected_ts = None

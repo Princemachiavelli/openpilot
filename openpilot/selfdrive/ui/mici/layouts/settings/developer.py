@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from openpilot import jetlink_adapter
 from openpilot.common.time_helpers import system_time_valid
 from openpilot.system.ui.widgets.scroller import NavScroller
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigToggle, BigParamControl, BigCircleParamControl, GreyBigButton
@@ -7,6 +8,9 @@ from openpilot.system.ui.lib.application import gui_app
 from openpilot.selfdrive.ui.layouts.settings.common import restart_needed_callback
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.selfdrive.ui.widgets.ssh_key import SshKeyFetcher
+
+JETLINK_MODES = ((0, "off"), (1, "usb"), (2, "ios"))
+JETLINK_MODE_LABELS = dict(JETLINK_MODES)
 
 
 class AlphaLongConfirmPage(NavScroller):
@@ -88,6 +92,11 @@ class DeveloperLayoutMici(NavScroller):
     self._debug_mode_toggle = BigParamControl("ui debug mode", "ShowDebugInfo",
                                               toggle_callback=lambda checked: (gui_app.set_show_touches(checked), gui_app.set_show_fps(checked)),
                                               description="Show touch locations and the UI frame rate.")
+    self._jetlink_btn = BigButton("jetlink", self._jetlink_value_text(),
+                                  icon=gui_app.texture("icons_mici/chestnut_green.png", 54, 40),
+                                  description="Run large driving models over USB-C on an external host (off / usb / ios).")
+    self._jetlink_btn.set_click_callback(self._on_jetlink_cycle)
+    self._jetlink_btn.set_enabled(lambda: ui_state.is_offroad())
 
     self._scroller.add_widgets([
       self._adb_toggle,
@@ -99,6 +108,7 @@ class DeveloperLayoutMici(NavScroller):
       self._alpha_long_toggle,
       self._debug_mode_toggle,
       self._navigation_toggle,
+      self._jetlink_btn,
     ])
 
     # Toggle lists
@@ -122,7 +132,10 @@ class DeveloperLayoutMici(NavScroller):
 
     # Disable toggles that require offroad
     for item in onroad_blocked_toggles:
-      item.set_enabled(lambda: ui_state.is_offroad())
+      if item is self._adb_toggle:
+        item.set_enabled(lambda: ui_state.is_offroad() and not (ui_state.jetlink_status is not None and ui_state.jetlink_status.holds_port))
+      else:
+        item.set_enabled(lambda: ui_state.is_offroad())
 
     # Disable toggles that require not engaged
     for item in engaged_blocked_toggles:
@@ -138,6 +151,7 @@ class DeveloperLayoutMici(NavScroller):
   def _update_state(self):
     super()._update_state()
     self._ssh_fetcher.update()
+    self._jetlink_btn.set_value(self._jetlink_value_text())
 
   def show_event(self):
     super().show_event()
@@ -166,6 +180,27 @@ class DeveloperLayoutMici(NavScroller):
     # Refresh toggles from params to mirror external changes
     for key, item in self._refresh_toggles:
       item.set_checked(ui_state.params.get_bool(key))
+
+  def _jetlink_mode(self) -> int:
+    try:
+      val = int(ui_state.params.get("JetlinkLink") or 0)
+    except (TypeError, ValueError):
+      val = 0
+    return val if val in JETLINK_MODE_LABELS else 0
+
+  def _jetlink_value_text(self) -> str:
+    label = JETLINK_MODE_LABELS.get(self._jetlink_mode(), "off")
+    st = ui_state.jetlink_status
+    if st is not None and st.shown and st.phase not in ("off", label):
+      return f"{label} · {st.phase}"
+    return label
+
+  def _on_jetlink_cycle(self):
+    modes = [m for m, _ in JETLINK_MODES]
+    nxt = modes[(modes.index(self._jetlink_mode()) + 1) % len(modes)]
+    ui_state.params.put("JetlinkLink", nxt, block=True)
+    ui_state.jetlink_status = jetlink_adapter.hooks().status()
+    self._jetlink_btn.set_value(self._jetlink_value_text())
 
   def _on_joystick_debug_mode(self, state: bool):
     ui_state.params.put_bool("JoystickDebugMode", state, block=True)
