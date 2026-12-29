@@ -48,6 +48,15 @@
     "text": "Jetlink unavailable: %1",
     "severity": 0
   },
+  "Offroad_HarnessConnection": {
+    "text": "Harness connection problem. %1 Remove adapters and connect the cable at the device again. If the problem stays, try a different full-featured, passive USB-C cable. Set the ignition to on after each change. If two cables have the same problem, examine the harness box.",
+    "severity": 0,
+    "_comment": "Set extra field to the open lines, from harness_check.py"
+  },
+  "Offroad_HarnessConnectionGood": {
+    "text": "Harness connection is good now. If you changed the cable, do not use the old cable again.",
+    "severity": -1
+  },
   "Offroad_UnregisteredHardware": {
     "text": "Device not registered. This device failed to register with comma.ai, so it won't connect or upload to comma.ai servers and receives no support. If you purchased it at comma.ai/shop, open a ticket at comma.ai/support.",
     "severity": 1
