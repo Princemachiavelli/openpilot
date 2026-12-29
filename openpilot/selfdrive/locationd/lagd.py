@@ -385,7 +385,7 @@ def retrieve_initial_lag(params: Params, CP: car.CarParams):
 
 
 def main():
-  config_realtime_process([0, 1, 2, 3], 5)
+  config_realtime_process([2, 3], 0)
 
   DEBUG = bool(int(os.getenv("DEBUG", "0")))
 

@@ -1543,10 +1543,11 @@ public:
 
   void worker_loop(std::atomic<uint64_t> &base_sof_ns) {
     util::set_thread_name(util::string_format("camss-%d", cc.camera_num).c_str());
-    // Move lightweight V4L2 poll threads (HW PIX, GPU ISP, and Cam 2 fallback) off Gold
-    // cores 5-6 onto Silver cores 0-3; keep CPU NEON debayer on its dedicated Gold worker_core (Cam 2 -> Core 6).
+    // Pin HW PIX and GPU ISP V4L2 poll threads onto isolated Gold Core 6 (SCHED_FIFO 54,
+    // above plannerd/radard RT 51 and off busy Silver IRQ cores 0-3). Keep CPU NEON
+    // fallback on its dedicated Gold worker_core.
     if (pipeline == ActivePipeline::HW_PIX || pipeline == ActivePipeline::GPU_ISP) {
-      util::set_core_affinity({0, 1, 2, 3});
+      util::set_core_affinity({6});
     } else {
       util::set_core_affinity({cc.worker_core});
     }
@@ -1752,7 +1753,7 @@ void camerad_thread() {
   graph.reset_mutable_links();
 
   // Keep CPU NEON road fallbacks off controls (core 4) and models (core 7): wide uses core 6, narrow uses core 5.
-  // HW PIX, GPU ISP, and Cam 2 fallback run on Silver cores 0-3 (SCHED_FIFO 54).
+  // HW PIX and GPU ISP run on isolated Gold Core 6 (SCHED_FIFO 54).
   const std::array<CamssCameraConfig, NUM_CAMERAS> configs = {{
     {
       .camera_num = 0,
@@ -1845,7 +1846,7 @@ void camerad_thread() {
   }
 
   if (!any_gold_worker) {
-    util::set_core_affinity({0, 1, 2, 3});
+    util::set_core_affinity({6});
   }
 
   LOGW("CAMSS camerad running (%zu threads: %s)", workers.size(), summary.c_str());

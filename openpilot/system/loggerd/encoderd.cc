@@ -1,4 +1,5 @@
 #include <cassert>
+#include <sys/resource.h>
 #ifdef __COMMA_HARDWARE__
 #include <exception>
 #include <stdexcept>
@@ -221,10 +222,10 @@ int main(int argc, char* argv[]) {
   }
 #endif
   if (!Hardware::PC()) {
-    int ret;
-    ret = util::set_realtime_priority(52);
-    assert(ret == 0);
-    ret = util::set_core_affinity({3});
+    // Demote encoderd from RT 52 to CFS nice +5 on Silver cores 2-3 (off IRQ cores 0-1):
+    // Venus HW encoder has generous V4L2 frame queues and must not preempt critical RT/IRQ paths.
+    setpriority(PRIO_PROCESS, 0, 5);
+    int ret = util::set_core_affinity({2, 3});
     assert(ret == 0);
   }
   if (argc > 1) {

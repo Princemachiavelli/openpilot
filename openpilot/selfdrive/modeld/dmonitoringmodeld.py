@@ -174,8 +174,8 @@ def get_driverstate_packet(model_output, frame_id: int, location_ts: int, exec_t
 
 
 def main():
-  # Keep dmonitoringmodeld off Gold Core 7 (reserved exclusively for modeld SCHED_FIFO 54)
-  config_realtime_process([0, 1, 2, 3], 5)
+  # Keep dmonitoringmodeld off Gold Core 7 and Silver IRQ cores 0-1 (CFS on Silver 2-3)
+  config_realtime_process([2, 3], 0)
   gc.disable()
 
   cloudlog.warning("connecting to cabin stream")

@@ -10,6 +10,10 @@
 #include <thread>
 #include <utility>
 
+#ifdef __linux__
+#include <pthread.h>
+#include <sched.h>
+#endif
 #include "openpilot/cereal/gen/cpp/car.capnp.h"
 #include "openpilot/cereal/messaging/messaging.h"
 #include "openpilot/cereal/services.h"
@@ -367,6 +371,19 @@ void pandad_run(Panda *panda) {
   PandaSafety panda_safety(panda);
   bool engaged = false;
   bool is_onroad = false;
+  bool pinned_core4 = false;
+  auto pin_pandad_core = [&](int core) -> bool {
+    if (util::set_core_affinity({core}) != 0) {
+      return false;
+    }
+#ifdef __linux__
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(core, &set);
+    pthread_setaffinity_np(send_thread.native_handle(), sizeof(set), &set);
+#endif
+    return true;
+  };
   constexpr double kModelTargetOffsetS = 0.0015;  // fire ~1.5 ms after modelV2 so plannerd finishes longitudinalPlan
   constexpr double kCtrlPeriodS = 0.01;
 
@@ -402,6 +419,14 @@ void pandad_run(Panda *panda) {
       engaged = sm.allAliveAndValid({"selfdriveState"}) && sm["selfdriveState"].getSelfdriveState().getEnabled();
       if (sm.updated("deviceState")) {
         is_onroad = sm["deviceState"].getDeviceState().getStarted();
+      }
+      if (!Hardware::PC()) {
+        if (is_onroad && !pinned_core4) {
+          pinned_core4 = pin_pandad_core(4);
+        } else if (!is_onroad && pinned_core4) {
+          pin_pandad_core(3);
+          pinned_core4 = false;
+        }
       }
       process_panda_state(panda, &pm, engaged, is_onroad, spoofing_started);
       panda_safety.configureSafetyMode(is_onroad);

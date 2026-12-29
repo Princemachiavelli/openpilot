@@ -18,13 +18,15 @@ DT_DMON = 0.25  # driver monitoring (4 Hz decimated on mainline Adreno 630)
 
 
 class Priority:
-  # CORE 2
-  # - modeld = 55
-  # - camerad = 54
-  CTRL_LOW = 51 # plannerd & radard
+  # Isolated Kryo Gold cores (isolcpus=4,5,6,7 on mainline):
+  # - Core 4: pandad = 55, fused_controlsd / card / selfdrived / controlsd = 53
+  # - Core 5: nixpilot-ui = 40
+  # - Core 6: camerad = 54, plannerd & radard = 51
+  # - Core 7: modeld = 54
+  # Silver cores 0-1: IRQs (irqaffinity=0-1) + system.slice; Silver cores 2-3: CFS estimators & encoderd
+  CTRL_LOW = 51  # plannerd & radard
 
-  # CORE 3
-  # - pandad = 55
+  # Core 4 control loop
   CTRL_HIGH = 53
 
 
@@ -41,7 +43,10 @@ def set_core_affinity(cores: list[int]) -> None:
 def config_realtime_process(cores: int | list[int], priority: int) -> None:
   gc.disable()
   if sys.platform == 'linux' and not PC:
-    os.sched_setscheduler(0, os.SCHED_FIFO, os.sched_param(priority))
+    if priority > 0:
+      os.sched_setscheduler(0, os.SCHED_FIFO, os.sched_param(priority))
+    else:
+      os.sched_setscheduler(0, os.SCHED_OTHER, os.sched_param(0))
   c = cores if isinstance(cores, list) else [cores, ]
   set_core_affinity(c)
 

@@ -245,7 +245,7 @@ class TorqueEstimator(ParameterEstimator):
 
 
 def main():
-  config_realtime_process([0, 1, 2, 3], 5)
+  config_realtime_process([2, 3], 0)
 
   DEBUG = bool(int(os.getenv("DEBUG", "0")))
 
