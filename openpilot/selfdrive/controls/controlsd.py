@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import math
+import os
 from numbers import Number
 
 from openpilot.cereal import log
@@ -73,6 +74,7 @@ class Controls:
     self.mads_stall_frames = 0
     self.mads_override_latched = False
     self.early_e2e_nav = self.params.get_bool("EarlyE2ENavEnabled")
+    self.native_engine = None
 
     self.pose_calibrator = PoseCalibrator()
     self.calibrated_pose: Pose | None = None
@@ -89,6 +91,19 @@ class Controls:
     elif self.CP.lateralTuning.which() == 'torque':
       self.LaC = LatControlTorque(self.CP, self.CI, DT_CTRL)
 
+    if os.getenv("NIXPILOT_NATIVE_CONTROLS") == "1" and self.CP.steerControlType == car.CarParams.SteerControlType.angle:
+      try:
+        from openpilot.selfdrive.controls.native_controls import NativeControlsEngine
+        self.native_engine = NativeControlsEngine(
+          self.CP,
+          early_e2e_nav=self.early_e2e_nav,
+          mads_override_torque=MADS_OVERRIDE_TORQUE,
+        )
+        cloudlog.info("controlsd: opt-in native Rust control engine active")
+      except Exception as e:
+        cloudlog.warning(f"controlsd: native Rust control engine unavailable, using Python fallback: {e}")
+        self.native_engine = None
+
   def update(self):
     self.sm.update(15)
     if self.sm.updated["extrinsicsCalibration"]:
@@ -98,6 +113,12 @@ class Controls:
       self.calibrated_pose = self.pose_calibrator.build_calibrated_pose(device_motion)
 
   def state_control(self):
+    native = getattr(self, "native_engine", None)
+    if native is not None:
+      return native.step_controls(self)
+    return self._state_control_python()
+
+  def _state_control_python(self):
     CS = self.sm['carState']
 
     # Update VehicleModel
