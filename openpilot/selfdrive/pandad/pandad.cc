@@ -264,6 +264,7 @@ void process_peripheral_state(Panda *panda, PubMaster *pm, bool no_fan_control, 
   static uint16_t prev_fan_speed = 999;
   static int ir_pwr = 0;
   static int prev_ir_pwr = 999;
+  static int max_ir_pct = 100;
   static uint32_t prev_frame_id = UINT32_MAX;
   static bool driver_view = false;
   static bool not_car = false;
@@ -327,6 +328,20 @@ void process_peripheral_state(Panda *panda, PubMaster *pm, bool no_fan_control, 
     if (not_car) {
       ir_pwr = 0;
     }
+
+    if (sm.frame % 100 == 0) {
+      std::string max_s = params.get("DriverCameraIrMaxPercent");
+      if (!max_s.empty()) {
+        try {
+          max_ir_pct = std::clamp(std::stoi(max_s), 0, 100);
+        } catch (...) {
+          max_ir_pct = 100;
+        }
+      } else {
+        max_ir_pct = 100;
+      }
+    }
+    ir_pwr = std::min(ir_pwr, max_ir_pct);
 
     if (ir_pwr != prev_ir_pwr || sm.frame % 100 == 0) {
       int16_t ir_panda = util::map_val(ir_pwr, 0, 100, 0, MAX_IR_PANDA_VAL);
