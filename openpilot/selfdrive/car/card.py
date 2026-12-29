@@ -22,6 +22,8 @@ from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper
 
 REPLAY = "REPLAY" in os.environ
+SYNC_CARCONTROL_TX = os.getenv("NIXPILOT_CARD_SYNC_TX") == "1" and not REPLAY
+SYNC_CARCONTROL_TIMEOUT_MS = max(1.0, min(8.0, float(os.getenv("NIXPILOT_CARD_SYNC_TX_TIMEOUT_MS", "6.0"))))
 
 EventName = log.OnroadEvent.EventName
 
@@ -163,6 +165,10 @@ class Car:
 
     # card is driven by can recv, expected at 100Hz
     self.rk = Ratekeeper(100, print_delay_threshold=None)
+    if SYNC_CARCONTROL_TX:
+      cloudlog.info(f"card: opt-in same-tick carControl TX wait enabled (timeout={SYNC_CARCONTROL_TIMEOUT_MS:.1f} ms)")
+    self._sync_tx_hits = 0
+    self._sync_tx_timeouts = 0
 
   def state_update(self) -> tuple[car.CarState, structs.RadarDataT | None]:
     """carState update loop, driven by can"""
@@ -247,6 +253,23 @@ class Car:
 
       self.CC_prev = CC
 
+  def wait_for_car_control(self, timeout_ms: float = SYNC_CARCONTROL_TIMEOUT_MS) -> bool:
+    """Wait up to `timeout_ms` for the current 100 Hz tick's fresh `carControl` before sending CAN."""
+    deadline = time.monotonic() + (timeout_ms * 1e-3)
+    while True:
+      rem_ms = (deadline - time.monotonic()) * 1e3
+      if rem_ms <= 0.0:
+        self._sync_tx_timeouts += 1
+        return False
+      # Poll carControl socket non-exclusively; short bounded slice keeps 100 Hz CAN deadline intact.
+      poll_ms = min(1, max(0, int(rem_ms)))
+      self.sm.update(poll_ms)
+      if self.sm.updated['carControl']:
+        self._sync_tx_hits += 1
+        return True
+      if poll_ms == 0:
+        time.sleep(0.0002)
+
   def step(self):
     CS, RD = self.state_update()
 
@@ -255,6 +278,8 @@ class Car:
     initialized = (not any(e.name == EventName.selfdriveInitializing for e in self.sm['onroadEvents']) and
                    self.sm.seen['onroadEvents'])
     if not self.CP.passive and initialized:
+      if SYNC_CARCONTROL_TX:
+        self.wait_for_car_control()
       self.controls_update(CS, self.sm['carControl'])
 
     self.initialized_prev = initialized
