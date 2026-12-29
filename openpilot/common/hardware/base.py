@@ -1,6 +1,6 @@
 import os
 from abc import abstractmethod, ABC
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 
 from openpilot.cereal import log
 from openpilot.common.esim.base import LPABase
@@ -13,9 +13,24 @@ class ThermalZone:
   # a zone from /sys/class/thermal/thermal_zone*
   name: str             # a.k.a type
   scale: float = 1000.  # scale to get degrees in C
-  zone_number = -1
+  zone_number: int = field(default=-1, init=False, repr=False)
+  _fd: int = field(default=-1, init=False, repr=False)
+  _missing: bool = field(default=False, init=False, repr=False)
+
+  def _close_fd(self) -> None:
+    if self._fd >= 0:
+      try:
+        os.close(self._fd)
+      except OSError:
+        pass
+      self._fd = -1
+
+  def __del__(self) -> None:
+    self._close_fd()
 
   def read(self) -> float:
+    if self._missing:
+      return 0
     if self.zone_number < 0:
       for n in os.listdir("/sys/devices/virtual/thermal"):
         if not n.startswith("thermal_zone"):
@@ -24,12 +39,22 @@ class ThermalZone:
           if f.read().strip() == self.name:
             self.zone_number = int(n.removeprefix("thermal_zone"))
             break
+      if self.zone_number < 0:
+        self._missing = True
+        return 0
 
-    try:
-      with open(f"/sys/devices/virtual/thermal/thermal_zone{self.zone_number}/temp") as f:
-        return int(f.read()) / self.scale
-    except FileNotFoundError:
-      return 0
+    path = f"/sys/devices/virtual/thermal/thermal_zone{self.zone_number}/temp"
+    for _ in range(2):
+      try:
+        if self._fd < 0:
+          self._fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+        return int(os.pread(self._fd, 32, 0)) / self.scale
+      except FileNotFoundError:
+        self._close_fd()
+        return 0
+      except OSError:
+        self._close_fd()
+    return 0
 
 @dataclass
 class ThermalConfig:

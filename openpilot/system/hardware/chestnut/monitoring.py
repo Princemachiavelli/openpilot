@@ -4,7 +4,7 @@ import usb1
 
 import openpilot.cereal.messaging as messaging
 from openpilot.cereal.services import SERVICE_LIST
-from openpilot.common.hardware.usb import CHESTNUT_USB_PRODUCT, get_usb_state, is_chestnut_usb_id
+from openpilot.common.hardware.usb import CHESTNUT_USB_PRODUCT, get_usb_state, get_usb_topology, is_chestnut_usb_id
 
 
 def read_chestnut_state(handle, gpu_state=None):
@@ -28,16 +28,20 @@ def chestnut_state_thread(end_event):
   sm = messaging.SubMaster(['chestnutGpuState'])
   with usb1.USBContext() as context:
     handle = None
+    prev_topology: set[str] | None = None
     try:
       while not end_event.is_set():
         if handle is None:
-          devices = [d for d in get_usb_state() if is_chestnut_usb_id(d['vendorId'], d['productId']) and
-                     d['product'] == CHESTNUT_USB_PRODUCT]
-          if len(devices) == 1:
-            try:
-              handle = context.openByVendorIDAndProductID(devices[0]['vendorId'], devices[0]['productId'], skip_on_error=True)
-            except usb1.USBError:
-              pass
+          topology = get_usb_topology()
+          if topology != prev_topology:
+            prev_topology = topology
+            devices = [d for d in get_usb_state() if is_chestnut_usb_id(d['vendorId'], d['productId']) and
+                       d['product'] == CHESTNUT_USB_PRODUCT]
+            if len(devices) == 1:
+              try:
+                handle = context.openByVendorIDAndProductID(devices[0]['vendorId'], devices[0]['productId'], skip_on_error=True)
+              except usb1.USBError:
+                prev_topology = None
         if handle is not None:
           sm.update(0)
           gpu_valid = sm.alive['chestnutGpuState'] and sm.valid['chestnutGpuState']
@@ -45,6 +49,7 @@ def chestnut_state_thread(end_event):
           if not msg.valid:
             handle.close()
             handle = None
+            prev_topology = None
           msg.valid &= not sm.seen['chestnutGpuState'] or gpu_valid
           pm.send('chestnutState', msg)
         end_event.wait(1 / SERVICE_LIST['chestnutState'].frequency if handle is not None else 1.)

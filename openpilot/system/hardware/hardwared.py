@@ -257,14 +257,16 @@ def hardware_thread(end_event, hw_queue) -> None:
   jetlink_hooks = jetlink_adapter.hooks()
   shutdown_since: float | None = None
 
+  hw_div = max(1, round(SERVICE_LIST['pandaStates'].frequency * DT_HW))
+
   while not end_event.is_set():
     sm.update(PANDA_STATES_TIMEOUT)
 
     pandaStates = sm['pandaStates']
     peripheralState = sm['peripheralState']
 
-    # handle requests to cycle system started state
-    if params.get_bool("OnroadCycleRequested"):
+    # handle requests to cycle system started state (check at 2Hz rather than 10Hz pandaStates rate)
+    if (sm.frame % hw_div) == 0 and params.get_bool("OnroadCycleRequested"):
       params.put_bool("OnroadCycleRequested", False, block=True)
       offroad_cycle_count = sm.frame
     onroad_conditions["not_onroad_cycle"] = (sm.frame - offroad_cycle_count) >= ONROAD_CYCLE_TIME * SERVICE_LIST['pandaStates'].frequency
@@ -285,7 +287,7 @@ def hardware_thread(end_event, hw_queue) -> None:
 
     # Run at 2Hz, plus either edge of ignition
     ign_edge = (started_ts is not None) != all(onroad_conditions.values())
-    if (sm.frame % round(SERVICE_LIST['pandaStates'].frequency * DT_HW) != 0) and not ign_edge:
+    if (sm.frame % hw_div != 0) and not ign_edge:
       continue
 
     msg = messaging.new_message('deviceState', valid=True)
@@ -377,8 +379,9 @@ def hardware_thread(end_event, hw_queue) -> None:
     show_alert = (not onroad_conditions["device_temp_good"] or not startup_conditions["device_temp_engageable"]) and onroad_conditions["ignition"]
     set_offroad_alert_if_changed("Offroad_TemperatureTooHigh", show_alert, extra_text=extra_text)
 
-    jetlink_reason = jetlink_hooks.reason()
-    set_offroad_alert_if_changed("Offroad_JetlinkUnavailable", jetlink_reason is not None, extra_text=jetlink_reason)
+    if (count % int(2. / DT_HW)) == 0:
+      jetlink_reason = jetlink_hooks.reason()
+      set_offroad_alert_if_changed("Offroad_JetlinkUnavailable", jetlink_reason is not None, extra_text=jetlink_reason)
 
     if show_alert:
       msg.deviceState.fanSpeedPercentDesired = 100

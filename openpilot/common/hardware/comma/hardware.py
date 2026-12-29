@@ -60,15 +60,21 @@ def _configure_mainline_gpu_devfreq(powersave_enabled: bool) -> None:
 
 
 class _DrmGpuUsageTracker:
-  def __init__(self, proc_root: str = "/proc", full_rescan_s: float = 10.0):
+  def __init__(self, proc_root: str = "/proc", full_rescan_s: float = 15.0,
+               pid_scan_s: float = 2.0, min_interval_s: float = 0.9):
     self.proc_root = proc_root
     self.full_rescan_s = full_rescan_s
+    self.pid_scan_s = pid_scan_s
+    self.min_interval_ns = int(min_interval_s * 1e9)
     self._drm_fds: set[tuple[str, str]] = set()
     self._seen_fds: dict[str, set[str]] = {}
+    self._known_pids: set[str] = set()
     self._unreadable_pids: set[str] = set()
     self._last_full_scan: float = -full_rescan_s
+    self._last_pid_scan: float = -pid_scan_s
     self._prev_clients: dict[str, int] = {}
     self._prev_ns: int | None = None
+    self._last_pct: float = 0.0
 
   def _scan_pid_fds(self, pid: str, force: bool = False) -> None:
     fd_dir = f"{self.proc_root}/{pid}/fd"
@@ -94,18 +100,16 @@ class _DrmGpuUsageTracker:
     self._seen_fds[pid] = cur_fds
 
   def _read_clients(self, now_s: float) -> dict[str, int]:
-    try:
-      cur_pids = {p for p in os.listdir(self.proc_root) if p.isdigit()}
-    except OSError:
-      return {}
-
     force = (now_s - self._last_full_scan) >= self.full_rescan_s
-    if force:
-      self._drm_fds.clear()
-      self._seen_fds.clear()
-      self._unreadable_pids.clear()
-      self._last_full_scan = now_s
-    else:
+    do_pid_scan = force or (now_s - self._last_pid_scan) >= self.pid_scan_s
+    if do_pid_scan:
+      try:
+        cur_pids = {p for p in os.listdir(self.proc_root) if p.isdigit()}
+      except OSError:
+        return {}
+
+      self._last_pid_scan = now_s
+      # Never clear _unreadable_pids on rescan: root/system processes stay unreadable to non-root.
       self._unreadable_pids.intersection_update(cur_pids)
       dead_pids = [pid for pid in self._seen_fds if pid not in cur_pids]
       for pid in dead_pids:
@@ -113,10 +117,17 @@ class _DrmGpuUsageTracker:
       if dead_pids:
         self._drm_fds = {(pid, fd) for pid, fd in self._drm_fds if pid in cur_pids}
 
-    for pid in cur_pids:
-      if pid in self._unreadable_pids:
-        continue
-      self._scan_pid_fds(pid, force=force)
+      if force:
+        self._drm_fds.clear()
+        self._seen_fds.clear()
+        self._last_full_scan = now_s
+        scan_pids = cur_pids - self._unreadable_pids
+      else:
+        scan_pids = (cur_pids - self._known_pids) - self._unreadable_pids
+
+      for pid in scan_pids:
+        self._scan_pid_fds(pid, force=force)
+      self._known_pids = cur_pids
 
     clients: dict[str, int] = {}
     stale: list[tuple[str, str]] = []
@@ -142,6 +153,8 @@ class _DrmGpuUsageTracker:
 
   def sample(self) -> float:
     now_ns = time.monotonic_ns()
+    if self._prev_ns is not None and (now_ns - self._prev_ns) < self.min_interval_ns:
+      return self._last_pct
     clients = self._read_clients(now_ns * 1e-9)
     if self._prev_ns is None:
       self._prev_ns = now_ns
@@ -149,7 +162,7 @@ class _DrmGpuUsageTracker:
       return 0.0
     dt_ns = now_ns - self._prev_ns
     if dt_ns <= 0:
-      return 0.0
+      return self._last_pct
     busy_ns = 0
     for cid, ns in clients.items():
       prev = self._prev_clients.get(cid)
@@ -160,7 +173,8 @@ class _DrmGpuUsageTracker:
         busy_ns += ns - prev
     self._prev_ns = now_ns
     self._prev_clients = clients
-    return min(100.0, max(0.0, 100.0 * busy_ns / dt_ns))
+    self._last_pct = min(100.0, max(0.0, 100.0 * busy_ns / dt_ns))
+    return self._last_pct
 
 
 def affine_irq(val, action, quiet: bool = False):
@@ -410,8 +424,38 @@ class HardwareComma(HardwareBase):
   def get_current_power_draw(self):
     return (self.read_param_file(f"{hwmon('ina231')}/power1_input", int) / 1e6)
 
+  def _pread_sysfs(self, path: str, parser, default=0):
+    fds = getattr(self, "_sysfs_fds", None)
+    if fds is None:
+      fds = {}
+      self._sysfs_fds = fds
+    for _ in range(2):
+      fd = fds.get(path, -1)
+      try:
+        if fd < 0:
+          fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+          fds[path] = fd
+        return parser(os.pread(fd, 32, 0).strip())
+      except FileNotFoundError:
+        if fd >= 0:
+          try:
+            os.close(fd)
+          except OSError:
+            pass
+          fds.pop(path, None)
+        return default
+      except Exception:
+        if fd >= 0:
+          try:
+            os.close(fd)
+          except OSError:
+            pass
+          fds.pop(path, None)
+    return default
+
   def get_som_power_draw(self):
-    return (self.read_param_file("/sys/class/power_supply/bms/voltage_now", int) * self.read_param_file("/sys/class/power_supply/bms/current_now", int) / 1e12)
+    return (self._pread_sysfs("/sys/class/power_supply/bms/voltage_now", int) *
+            self._pread_sysfs("/sys/class/power_supply/bms/current_now", int) / 1e12)
 
   def shutdown(self):
     subprocess.run("sudo poweroff", shell=True)
@@ -476,11 +520,15 @@ class HardwareComma(HardwareBase):
 
   def get_screen_brightness(self):
     try:
-      with open("/sys/class/backlight/panel0-backlight/max_brightness") as f:
-        max_brightness = float(f.read().strip())
-
-      with open("/sys/class/backlight/panel0-backlight/brightness") as f:
-        return int(float(f.read()) / (max_brightness / 100.))
+      max_brightness = getattr(self, "_max_brightness", None)
+      if max_brightness is None:
+        with open("/sys/class/backlight/panel0-backlight/max_brightness") as f:
+          max_brightness = float(f.read().strip())
+        if max_brightness > 0:
+          self._max_brightness = max_brightness
+      if not max_brightness:
+        return 0
+      return int(self._pread_sysfs("/sys/class/backlight/panel0-backlight/brightness", float, 0.0) / (max_brightness / 100.))
     except Exception:
       return 0
 
