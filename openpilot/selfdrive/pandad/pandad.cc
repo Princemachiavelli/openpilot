@@ -10,9 +10,11 @@
 #include <thread>
 #include <utility>
 
+#include <atomic>
 #ifdef __linux__
 #include <pthread.h>
 #include <sched.h>
+#include <unistd.h>
 #endif
 #include "openpilot/cereal/gen/cpp/car.capnp.h"
 #include "openpilot/cereal/messaging/messaging.h"
@@ -260,8 +262,64 @@ void process_panda_state(Panda *panda, PubMaster *pm, bool engaged, bool is_onro
   panda->send_heartbeat(engaged);
 }
 
-void process_peripheral_state(Panda *panda, PubMaster *pm, bool no_fan_control, bool is_onroad) {
-  static Params params;
+// Silver-core CFS background params cache so the 100 Hz Core 4 FF 55 pandad loop never blocks on ext4/UFS.
+struct PandadParamsCache {
+  std::atomic<bool> stop{false};
+  std::atomic<bool> is_driver_view{false};
+  std::atomic<bool> disable_driver_camera_ir{false};
+  std::atomic<int> max_ir_pct{100};
+  std::atomic<bool> not_car{false};
+  std::atomic<bool> not_car_checked{false};
+  std::atomic<bool> is_onroad{false};
+  std::thread worker;
+
+  void start() {
+    worker = std::thread([this]() {
+      struct sched_param sp = {};
+      sched_setscheduler(0, SCHED_OTHER, &sp);
+      if (sysconf(_SC_NPROCESSORS_CONF) >= 4) {
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        CPU_SET(2, &set);
+        CPU_SET(3, &set);
+        sched_setaffinity(0, sizeof(set), &set);
+      }
+      Params params;
+      while (!stop.load(std::memory_order_acquire) && !do_exit) {
+        is_driver_view.store(params.getBool("IsDriverViewEnabled"), std::memory_order_relaxed);
+        disable_driver_camera_ir.store(params.getBool("DisableDriverCameraIR"), std::memory_order_relaxed);
+        std::string max_s = params.get("DriverCameraIrMaxPercent");
+        int pct = 100;
+        if (!max_s.empty()) {
+          try {
+            pct = std::clamp(std::stoi(max_s), 0, 100);
+          } catch (...) {
+            pct = 100;
+          }
+        }
+        max_ir_pct.store(pct, std::memory_order_relaxed);
+        if (!not_car_checked.load(std::memory_order_relaxed) && is_onroad.load(std::memory_order_relaxed)) {
+          std::string cp_bytes = params.get("CarParams");
+          if (!cp_bytes.empty()) {
+            AlignedBuffer aligned_buf;
+            capnp::FlatArrayMessageReader cmsg(aligned_buf.align(cp_bytes.data(), cp_bytes.size()));
+            cereal::CarParams::Reader CP = cmsg.getRoot<cereal::CarParams>();
+            not_car.store(CP.getNotCar(), std::memory_order_relaxed);
+            not_car_checked.store(true, std::memory_order_relaxed);
+          }
+        }
+        util::sleep_for(250);
+      }
+    });
+  }
+
+  void join() {
+    stop.store(true, std::memory_order_release);
+    if (worker.joinable()) worker.join();
+  }
+};
+
+void process_peripheral_state(Panda *panda, PubMaster *pm, bool no_fan_control, bool is_onroad, PandadParamsCache &params_cache) {
   static SubMaster sm({"deviceState", "cabinCameraState"});
 
   static uint64_t last_cabin_camera_t = 0;
@@ -271,8 +329,6 @@ void process_peripheral_state(Panda *panda, PubMaster *pm, bool no_fan_control, 
   static int max_ir_pct = 100;
   static uint32_t prev_frame_id = UINT32_MAX;
   static bool driver_view = false;
-  static bool not_car = false;
-  static bool not_car_checked = false;
 
   // TODO: can we merge these?
   static FirstOrderFilter integ_lines_filter(0, 30.0, 0.05);
@@ -297,7 +353,7 @@ void process_peripheral_state(Panda *panda, PubMaster *pm, bool no_fan_control, 
       if (event.getCabinCameraState().getFrameId() < prev_frame_id) {
         integ_lines_filter.reset(0);
         integ_lines_filter_driver_view.reset(0);
-        driver_view = params.getBool("IsDriverViewEnabled");
+        driver_view = params_cache.is_driver_view.load(std::memory_order_relaxed);
       }
       prev_frame_id = event.getCabinCameraState().getFrameId();
 
@@ -314,37 +370,17 @@ void process_peripheral_state(Panda *panda, PubMaster *pm, bool no_fan_control, 
     }
 
     // Disable IR on input timeout or when requested offroad.
-    if (nanos_since_boot() - last_cabin_camera_t > 1e9 || (!is_onroad && params.getBool("DisableDriverCameraIR"))) {
+    if (nanos_since_boot() - last_cabin_camera_t > 1e9 || (!is_onroad && params_cache.disable_driver_camera_ir.load(std::memory_order_relaxed))) {
       ir_pwr = 0;
     }
 
     // turn off IR leds if body
-    if (!not_car_checked && is_onroad) {
-      std::string cp_bytes = params.get("CarParams");
-      if (cp_bytes.size() > 0) {
-        AlignedBuffer aligned_buf;
-        capnp::FlatArrayMessageReader cmsg(aligned_buf.align(cp_bytes.data(), cp_bytes.size()));
-        cereal::CarParams::Reader CP = cmsg.getRoot<cereal::CarParams>();
-        not_car = CP.getNotCar();
-        not_car_checked = true;
-      }
-    }
-    if (not_car) {
+    params_cache.is_onroad.store(is_onroad, std::memory_order_relaxed);
+    if (params_cache.not_car.load(std::memory_order_relaxed)) {
       ir_pwr = 0;
     }
 
-    if (sm.frame % 100 == 0) {
-      std::string max_s = params.get("DriverCameraIrMaxPercent");
-      if (!max_s.empty()) {
-        try {
-          max_ir_pct = std::clamp(std::stoi(max_s), 0, 100);
-        } catch (...) {
-          max_ir_pct = 100;
-        }
-      } else {
-        max_ir_pct = 100;
-      }
-    }
+    max_ir_pct = params_cache.max_ir_pct.load(std::memory_order_relaxed);
     ir_pwr = std::min(ir_pwr, max_ir_pct);
 
     if (ir_pwr != prev_ir_pwr || sm.frame % 100 == 0) {
@@ -363,6 +399,8 @@ void pandad_run(Panda *panda) {
 
   // Start helper thread for event-driven sendcan.
   std::thread send_thread(can_send_thread, panda, fake_send);
+  PandadParamsCache params_cache;
+  params_cache.start();
 
   RateKeeper rk("pandad", 100);
   SubMaster sm({"selfdriveState", "deviceState"});
@@ -410,7 +448,7 @@ void pandad_run(Panda *panda) {
 
     // Process peripheral state at 20 Hz
     if (rk.frame() % 5 == 0) {
-      process_peripheral_state(panda, &pm, no_fan_control, is_onroad);
+      process_peripheral_state(panda, &pm, no_fan_control, is_onroad, params_cache);
     }
 
     // Process panda state at 10 Hz
@@ -458,6 +496,7 @@ void pandad_run(Panda *panda) {
     panda->set_safety_model(cereal::CarParams::SafetyModel::NO_OUTPUT);
   }
 
+  params_cache.join();
   send_thread.join();
 }
 

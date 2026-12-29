@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from collections import deque
 import os
 import time
 import threading
@@ -13,7 +14,7 @@ from msgq.visionipc import VisionIpcClient
 
 
 from openpilot.common.params import Params
-from openpilot.common.realtime import config_realtime_process, Priority, Ratekeeper, DT_CTRL
+from openpilot.common.realtime import config_realtime_process, demote_to_background_cores, Priority, Ratekeeper, DT_CTRL
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.gps import get_gps_location_service
 
@@ -131,6 +132,9 @@ class SelfdriveD:
     self.logged_comm_issue = None
     self.not_running_prev = None
     self.personality = self._personality_param = self.params.get("LongitudinalPersonality", return_default=True)
+    self._prime_type = self.params.get("PrimeType")
+    self._param_write_queue: deque = deque(maxlen=32)
+    self._params_thread_running = False
     self.recalibrating_seen = False
     self.startup_cruise_checked = False
     self.dm_lockout_set = False
@@ -211,7 +215,7 @@ class SelfdriveD:
 
     # Check for user bookmark press
     if self.sm.updated['userBookmark']:
-      prime_type = self.params.get("PrimeType")
+      prime_type = self._prime_type
       paired = prime_type is not None and int(prime_type) >= 0
       self.events.add(EventName.userBookmark if paired else EventName.userBookmarkNotPaired)
 
@@ -228,10 +232,16 @@ class SelfdriveD:
     if not self.CP.notCar:
       # Block engaging until lockout times out or ignition reset
       if self.sm['driverMonitoringState'].lockout and not self.dm_lockout_set:
-        self.params.put_bool("DriverTooDistracted", True)
+        if self._params_thread_running:
+          self._param_write_queue.append(("put_bool", "DriverTooDistracted", True))
+        else:
+          self.params.put_bool("DriverTooDistracted", True)
         self.dm_lockout_set = True
       elif not self.sm['driverMonitoringState'].lockout and self.dm_lockout_set:
-        self.params.remove("DriverTooDistracted")
+        if self._params_thread_running:
+          self._param_write_queue.append(("remove", "DriverTooDistracted", None))
+        else:
+          self.params.remove("DriverTooDistracted")
         self.dm_lockout_set = False
       # No entry conditions
       if self.sm['driverMonitoringState'].lockout or self.sm['driverMonitoringState'].alwaysOnLockout:
@@ -484,7 +494,10 @@ class SelfdriveD:
     if self.CP.openpilotLongitudinalControl:
       if any(not be.pressed and be.type == ButtonType.gapAdjustCruise for be in CS.buttonEvents):
         self.personality = (self.personality - 1) % 3
-        self.params.put('LongitudinalPersonality', self.personality)
+        if self._params_thread_running:
+          self._param_write_queue.append(("put", "LongitudinalPersonality", self.personality))
+        else:
+          self.params.put('LongitudinalPersonality', self.personality)
         self.events.add(EventName.personalityChanged)
 
     # Always-on lateral (MADS): engage whenever Cruise Main is on and no entry/disable blockers exist.
@@ -614,7 +627,17 @@ class SelfdriveD:
 
   # file reads can block for 100+ ms when the disk is busy, so keep them off the 100 Hz loop
   def params_thread(self, evt):
+    demote_to_background_cores()
+    self._params_thread_running = True
     while not evt.is_set():
+      while self._param_write_queue:
+        op, key, val = self._param_write_queue.popleft()
+        if op == "put_bool":
+          self.params.put_bool(key, val)
+        elif op == "remove":
+          self.params.remove(key)
+        elif op == "put":
+          self.params.put(key, val)
       self.chestnut_loading = self.params.get_bool("ChestnutLoading")
       self.chestnut_active = self.params.get("ChestnutActive")
       self.is_metric = self.params.get_bool("IsMetric")
@@ -623,7 +646,9 @@ class SelfdriveD:
       personality = self.params.get("LongitudinalPersonality", return_default=True)
       if personality != self._personality_param:
         self.personality = self._personality_param = personality
+      self._prime_type = self.params.get("PrimeType")
       time.sleep(0.1)
+    self._params_thread_running = False
 
   def run(self):
     e = threading.Event()

@@ -90,6 +90,23 @@ def harden_realtime_memory(prefault_stack_kb: int = 128, lock_pages: bool = Fals
   return status
 
 
+def demote_to_background_cores(cores: list[int] | None = None) -> None:
+  """Drop a helper thread off an RT Gold core onto Silver CFS housekeeping cores (CPUs 2-3)."""
+  if sys.platform != "linux" or PC:
+    return
+  try:
+    os.sched_setscheduler(0, os.SCHED_OTHER, os.sched_param(0))
+  except OSError:
+    pass
+  try:
+    ncpus = os.cpu_count() or 0
+    target = cores if cores is not None else ([2, 3] if ncpus >= 4 else None)
+    if target:
+      os.sched_setaffinity(0, target)
+  except OSError:
+    pass
+
+
 class Ratekeeper:
   def __init__(self, rate: float, print_delay_threshold: float | None = 0.0) -> None:
     """Rate in Hz for ratekeeping. print_delay_threshold must be nonnegative."""
