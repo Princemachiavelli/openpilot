@@ -13,6 +13,7 @@ from openpilot.system.ui.widgets.label import UnifiedLabel, gui_label
 from openpilot.system.ui.lib.application import gui_app, FontWeight, MousePos, TextAlignment, TextAlignmentVertical
 from openpilot.selfdrive.ui.ui_state import ui_state, ChestnutState
 from openpilot.common.version import RELEASE_BRANCHES
+from openpilot.selfdrive.ui.mici.layouts.settings.profiles import read_nixpilot_build
 
 HEAD_BUTTON_FONT_SIZE = 40
 HOME_PADDING = 8
@@ -210,7 +211,13 @@ class MiciHomeLayout(Widget):
     except (ValueError, IndexError, TypeError, AttributeError):
       date_str = ""
 
-    return version, branch, commit[:7], date_str
+    nix_build = read_nixpilot_build()
+    commit_line = commit[:7]
+    if nix_build:
+      prof = nix_build.get("profile", "base")
+      rev = nix_build.get("nixpilot_rev", "")
+      commit_line = f"nix:{prof} ({rev})" if rev else f"nix:{prof}"
+    return version, branch, commit_line, date_str
 
   def _render(self, _):
     # start once home is actually on screen, e.g. after swiping past boot alerts

@@ -7,6 +7,7 @@ from openpilot.selfdrive.ui.mici.layouts.settings.device.device_layout import De
 from openpilot.selfdrive.ui.mici.layouts.settings.developer import DeveloperLayoutMici
 from openpilot.selfdrive.ui.mici.layouts.settings.software import SoftwareLayoutMici
 from openpilot.selfdrive.ui.mici.layouts.settings.firehose import FirehoseLayout
+from openpilot.selfdrive.ui.mici.layouts.settings.profiles import ProfilesLayoutMici, read_nixpilot_build
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 
 
@@ -44,14 +45,22 @@ class SettingsLayout(NavScroller):
     firehose_btn = SettingsBigButton("firehose", "", gui_app.texture("icons_mici/settings/firehose.png", 52, 62))
     firehose_btn.set_click_callback(lambda: gui_app.push_widget(firehose_panel))
 
-    self._scroller.add_widgets([
+    widgets = [
       driving_btn,
       network_btn,
       self._device_button,
       software_btn,
       firehose_btn,
       developer_btn,
-    ])
+    ]
+    nix_build = read_nixpilot_build()
+    if nix_build:
+      profiles_panel = ProfilesLayoutMici()
+      profiles_btn = SettingsBigButton("profiles", nix_build.get("profile", "base"),
+                                       gui_app.texture("icons_mici/settings/software.png", 64, 75))
+      profiles_btn.set_click_callback(lambda: gui_app.push_widget(profiles_panel))
+      widgets.insert(0, profiles_btn)
+    self._scroller.add_widgets(widgets)
 
     self._font_medium = gui_app.font(FontWeight.MEDIUM)
 
