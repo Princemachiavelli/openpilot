@@ -45,6 +45,8 @@ from openpilot.selfdrive.controls.lib.desire_helper import (
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, should_stop, smooth_value, get_curvature_from_plan
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
+from functools import partial
+from openpilot.selfdrive.modeld.blendful import Blendful, BlendfulConfig, apply_camera_offset, camera_offset_from_env, get_v_horizon
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
 from openpilot.selfdrive.modeld.helpers import chestnut_present, chestnut_compiled, load_model, wait_for_chestnut
 
@@ -171,6 +173,7 @@ def compute_right_turn_approach_curvature(model_output: dict[str, np.ndarray], n
 
 def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.ModelDataV2.Action,
                           lat_action_t: float, long_action_t: float, v_ego: float,
+                          blendful: Callable[[float], float] | None = None,
                           turn_plan_weight: float = 0.0,
                           approach_curvature_bias: float = 0.0) -> log.ModelDataV2.Action:
   if 'action' not in model_output:
@@ -195,8 +198,17 @@ def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.
                                                v_ego,
                                                lat_action_t)
       desired_curvature = (1.0 - turn_plan_weight) * desired_curvature + turn_plan_weight * plan_curvature
-  if abs(approach_curvature_bias) > 1e-6:
-    desired_curvature += approach_curvature_bias
+  if not np.isfinite(desired_accel):
+    desired_accel = prev_action.desiredAcceleration if np.isfinite(prev_action.desiredAcceleration) else 0.0
+  if not np.isfinite(desired_curvature):
+    desired_curvature = prev_action.desiredCurvature if np.isfinite(prev_action.desiredCurvature) else 0.0
+  else:
+    if blendful is not None:
+      bf_delta = blendful(desired_curvature)
+      if np.isfinite(bf_delta):
+        desired_curvature += bf_delta
+    if abs(approach_curvature_bias) > 1e-6 and np.isfinite(approach_curvature_bias):
+      desired_curvature += approach_curvature_bias
   stop = should_stop(v_ego, desired_accel)
   desired_accel = smooth_value(desired_accel, prev_action.desiredAcceleration, LONG_SMOOTH_SECONDS)
   if v_ego > MIN_LAT_CONTROL_SPEED:
@@ -495,6 +507,9 @@ def main(demo=False):
 
   DH = DesireHelper(early_e2e_nav=params.get_bool("EarlyE2ENavEnabled"),
                     confirm_nav_turns=params.get_bool("EarlyE2EConfirmTurns"))
+  blendful = Blendful(BlendfulConfig.from_env())
+  blendful_enabled = os.getenv("NIXPILOT_BLENDFUL", "0") == "1"
+  camera_offset = camera_offset_from_env()
 
   while True:
     # Keep receiving frames until we are at least 1 frame ahead of previous extra frame
@@ -543,6 +558,11 @@ def main(demo=False):
       has_wide_camera = use_extra_client or main_wide_camera
       extra_intrinsics = dc.wide_road.intrinsics if has_wide_camera else dc.narrow_road.intrinsics
       model_transform_extra = get_warp_matrix(device_from_calib_euler, extra_intrinsics, True).astype(np.float32)
+      if abs(camera_offset) > 1e-6:
+        calib_height = sm["extrinsicsCalibration"].height[0] if sm["extrinsicsCalibration"].height else 1.22
+        rpy_calib = sm["extrinsicsCalibration"].rpyCalib
+        model_transform_main = apply_camera_offset(model_transform_main, calib_height, camera_offset, get_v_horizon(main_intrinsics, rpy_calib))
+        model_transform_extra = apply_camera_offset(model_transform_extra, calib_height, camera_offset, get_v_horizon(extra_intrinsics, rpy_calib))
       extrinsics_calibration_seen = True
 
     traffic_convention = np.zeros(2)
@@ -612,9 +632,24 @@ def main(demo=False):
         nav_instruction, sm['carState'], desire, DH.lane_change_state, sm['carControl'].latActive, DH.early_e2e_nav
       )
       approach_curvature_bias = compute_right_turn_approach_curvature(model_output, approach_dist, v_ego)
-      action = get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego,
-                                     turn_plan_weight=turn_plan_weight,
-                                     approach_curvature_bias=approach_curvature_bias)
+      turn_or_lc_prob = float(
+        turn_prob_raw
+        + raw_desire_state[log.Desire.laneChangeLeft]
+        + raw_desire_state[log.Desire.laneChangeRight]
+      )
+      blendful_active = (
+        sm['carControl'].latActive
+        and desire == log.Desire.none
+        and DH.lane_change_state in (log.LaneChangeState.off, log.LaneChangeState.preLaneChange)
+        and turn_or_lc_prob < 0.25
+        and abs(approach_curvature_bias) < 1e-6
+      )
+      action = get_action_from_model(
+        model_output, prev_action, lat_action_t, long_action_t, v_ego,
+        partial(blendful.update, model_output, v_ego, blendful_active, enabled=blendful_enabled),
+        turn_plan_weight=turn_plan_weight,
+        approach_curvature_bias=approach_curvature_bias,
+      )
       prev_action = action
       fill_model_msg(modelv2_send, model_output, action,
                      publish_state, meta_main.frame_id, meta_extra.frame_id, frame_id,
