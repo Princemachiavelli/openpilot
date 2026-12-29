@@ -27,6 +27,7 @@ from openpilot.system.loggerd.config import get_available_percent
 from openpilot.common.swaglog import cloudlog
 from openpilot.system.hardware.power_monitoring import PowerMonitoring, resolve_power_draw
 from openpilot.system.hardware.fan_controller import FanController
+from openpilot.system.hardware.harness_check import HarnessCheck, set_harness_alert
 from openpilot.system.hardware.chestnut.monitoring import chestnut_state_thread
 from openpilot.system.hardware.chestnut.status import ChestnutStatus
 from openpilot.common.version import terms_version, training_version
@@ -251,6 +252,7 @@ def hardware_thread(end_event, hw_queue) -> None:
   thermal_config = HARDWARE.get_thermal_config()
 
   fan_controller = FanController(int(1./DT_HW))
+  harness_check = HarnessCheck()
   chestnut = Chestnut()
   chestnut_status = ChestnutStatus()
   branch = get_short_branch()
@@ -279,6 +281,10 @@ def hardware_thread(end_event, hw_queue) -> None:
       pandaState = pandaStates[0]
 
       in_car = pandaState.harnessStatus != log.PandaState.HarnessStatus.notConnected
+
+      harness_result = harness_check.update(pandaState, time.monotonic())
+      if harness_result is not None:
+        set_harness_alert(params, harness_result)
 
     elif (time.monotonic() - sm.recv_time['pandaStates']) > DISCONNECT_TIMEOUT:
       if onroad_conditions["ignition"]:
