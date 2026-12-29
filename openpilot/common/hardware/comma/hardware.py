@@ -4,6 +4,7 @@ import os
 import socket
 import subprocess
 import time
+import zlib
 from functools import cached_property, lru_cache
 from pathlib import Path
 
@@ -264,7 +265,12 @@ class HardwareComma(HardwareBase):
     self.reboot()
 
   def get_serial(self):
-    return self.get_cmdline()['androidboot.serialno']
+    serial = self.get_cmdline().get('androidboot.serialno')
+    if serial is None:
+      # Without ABL (UEFI boot), make the same number as ABL: the CRC-32 of the UFS serial number in UTF-16BE
+      descriptor = Path('/sys/bus/platform/devices/1d84000.ufshc/string_descriptors/serial_number')
+      serial = f'{zlib.crc32(descriptor.read_text().strip().encode("utf-16-be")):x}'
+    return serial
 
   def get_voltage(self):
     with open(f"{hwmon('ina231')}/in1_input") as f:
