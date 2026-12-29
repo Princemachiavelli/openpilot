@@ -16,7 +16,7 @@ import requests
 
 import openpilot.cereal.messaging as messaging
 from openpilot.common.prefix import OpenpilotPrefix
-from openpilot.selfdrive.navigation.mapsd import MapsD
+from openpilot.selfdrive.navigation.mapsd import MIN_PROGRESS, MapsD
 from openpilot.selfdrive.navigation.navd import REROUTE_COUNTER_MIN, ROUTE_RESEND_PERIOD, RouteEngine, set_banner
 from openpilot.selfdrive.navigation.pmtiles import PMTiles, decode_directory, tile_id
 from openpilot.selfdrive.navigation.renderer import MAJOR, MEDIUM, MINOR, SIZE, STREET, TRACK, MapRenderer, draw_segments, mercator, project, stroke_widths
@@ -182,6 +182,19 @@ class TestEndToEnd(TileServerCase):
       self.assertEqual((image[128, 128], image[128, 131], image[188, 128], image[195, 128]), (128, 255, 255, 0))
       self.assertEqual(timestamp, sm.logMonoTime['gpsLocationExternal'])
       fetched = len(self.server.requests)
+      # Without movement along the route, the same frame is used again, with the time of the new fix.
+      with patch.object(mapsd.renderer, 'render', wraps=mapsd.renderer.render) as render:
+        mapsd.render_at = 0
+        again, timestamp = frame()
+        render.assert_not_called()
+        self.assertIs(again, image)
+        self.assertEqual(timestamp, sm.logMonoTime['gpsLocationExternal'])
+        mapsd.frame_progress -= 2 * MIN_PROGRESS  # movement: one new frame, then none before the next period
+        mapsd.render_at = 0
+        frame()
+        mapsd.frame_progress -= 2 * MIN_PROGRESS
+        frame()
+        render.assert_called_once()
       tracker = mapsd.tracker
       navd.send_route()  # the same route again, as a restarted mapsd would get it
       frame()

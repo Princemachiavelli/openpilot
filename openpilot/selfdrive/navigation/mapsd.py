@@ -15,6 +15,8 @@ from openpilot.selfdrive.navigation.route import RouteTracker
 from openpilot.selfdrive.navigation.tiles import RemoteTiles
 
 RETRY_SECONDS = 10
+RENDER_PERIOD = 0.2  # seconds; the map is for the display only, and one render takes about 40 ms on the device
+MIN_PROGRESS = 1.0  # meters along the route, one pixel of the map
 
 
 class MapsD:
@@ -24,6 +26,10 @@ class MapsD:
     self.route = np.empty((0, 2))
     self.prefetched = False
     self.retry_at = 0.0
+    self.frame = None  # the last (image, valid)
+    self.frame_progress = 0.0
+    self.frame_time = 0
+    self.render_at = 0.0
 
   def update(self, sm) -> tuple[np.ndarray, int]:
     """The map frame for the latest messages: black with a zero timestamp without a usable map, never stale."""
@@ -32,6 +38,7 @@ class MapsD:
       if not np.array_equal(route, self.route):
         self.route = route
         self.tracker = RouteTracker(route) if len(route) >= 2 else None  # progress along the route starts over
+        self.frame = None
         self.prefetched = False
     now = time.monotonic()
     source = latest_gps_source(sm)
@@ -47,9 +54,16 @@ class MapsD:
         if source is not None:
           gps = sm[source]
           # As in training, the map is centered on the route and headed along it, not at the GPS fix.
-          image, valid = self.renderer.render(*self.tracker.snap(gps.longitude, gps.latitude), self.route)
+          if self.frame is None or now >= self.render_at:
+            pose = self.tracker.snap(gps.longitude, gps.latitude)
+            if self.frame is None or self.tracker.progress - self.frame_progress >= MIN_PROGRESS:
+              self.frame = self.renderer.render(*pose, self.route)
+              self.frame_progress = self.tracker.progress
+              self.render_at = now + RENDER_PERIOD
+            self.frame_time = sm.logMonoTime[source]  # the frame is correct for this fix
+          image, valid = self.frame
           if valid:
-            return image, sm.logMonoTime[source]
+            return image, self.frame_time
     except Exception:  # a failed fetch, or a corrupt cached tile
       cloudlog.exception('mapsd.render_failed')
       self.close()  # a changed archive needs a fresh reader
@@ -61,6 +75,7 @@ class MapsD:
       self.renderer.archive.close()
     self.renderer = None
     self.prefetched = False
+    self.frame = None
 
 
 def main():
