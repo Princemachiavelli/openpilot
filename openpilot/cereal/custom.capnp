@@ -40,10 +40,29 @@ struct CustomReserved8 @0xf416ec09499d9d19 {
 struct CustomReserved9 @0xa1680744031fdb2d {
 }
 
-struct CustomReserved10 @0xcb9fd56c7057593a {
+struct NixpilotVasmState @0xcb9fd56c7057593a {
+  active @0 :Bool;
+  leftWarning @1 :Bool;
+  rightWarning @2 :Bool;
+  leftConfidence @3 :Float32;
+  rightConfidence @4 :Float32;
+  inferenceMs @5 :Float32;
+  frameId @6 :UInt32;
+  status @7 :Text;
 }
 
-struct CustomReserved11 @0xc2243c65e0340384 {
+struct NixpilotVisionSigns @0xc2243c65e0340384 {
+  active @0 :Bool;
+  usedDsp @1 :Bool;
+  speedLimitValid @2 :Bool;
+  speedLimitMph @3 :UInt16;
+  speedLimitMps @4 :Float32;
+  speedConfidence @5 :Float32;
+  stopSignDetected @6 :Bool;
+  stopConfidence @7 :Float32;
+  inferenceMs @8 :Float32;
+  frameId @9 :UInt32;
+  status @10 :Text;
 }
 
 struct CustomReserved12 @0x9ccdc8676701b412 {

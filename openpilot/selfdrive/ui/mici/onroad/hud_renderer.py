@@ -7,6 +7,7 @@ from openpilot.selfdrive.ui.mici.onroad import DIMMED_ICON_ALPHA, glow_highlight
 from openpilot.selfdrive.ui.mici.onroad.confidence_ball import SHADOW_ALPHA, SHADOW_OFFSET, SHADOW_SIGMA
 from openpilot.selfdrive.ui.mici.onroad.status import StatusFade, lerp_color
 from openpilot.selfdrive.ui.mici.onroad.torque_bar import TorqueBar
+from openpilot.selfdrive.ui.onroad.dsp_vision_hud import DspVisionHud
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus, ChestnutState
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.multilang import tr
@@ -112,6 +113,7 @@ class HudRenderer(Widget):
     self._font_display: rl.Font = gui_app.font(FontWeight.DISPLAY)
 
     self._torque_bar = TorqueBar()
+    self._dsp_vision_hud = DspVisionHud()
 
     self._txt_wheel: rl.Texture = gui_app.texture('icons_mici/wheel.png', WHEEL_SIZE, WHEEL_SIZE)
     self._txt_wheel_highlight = glow_highlight_texture('icons_mici/wheel.png', WHEEL_SIZE)
@@ -151,6 +153,7 @@ class HudRenderer(Widget):
       self._set_speed_changed_time = rl.get_time()
       self._show_personality = True
     self._personality = personality
+    self._dsp_vision_hud.update(ui_state)
     if not ui_state.received_since_started("carState"):
       self.is_cruise_set = False
       self.set_speed = SET_SPEED_NA
@@ -204,6 +207,7 @@ class HudRenderer(Widget):
     """Render HUD elements to the screen."""
 
     self._torque_bar.render(rect)
+    self._dsp_vision_hud.render_mici(rect, self._font_bold, self._font_semi_bold, self.speed)
 
     if self.is_cruise_set:
       self._draw_set_speed(rect)

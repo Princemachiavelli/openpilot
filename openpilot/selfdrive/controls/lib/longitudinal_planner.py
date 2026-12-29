@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import os
 import numpy as np
 
 import openpilot.cereal.messaging as messaging
@@ -52,6 +53,11 @@ class LongitudinalPlanner:
     self.v_desired_trajectory = np.zeros(CONTROL_N)
     self.a_desired_trajectory = np.zeros(CONTROL_N)
     self.j_desired_trajectory = np.zeros(CONTROL_N)
+    self._vision_slc_enabled = os.environ.get("NIXPILOT_VISION_SLC") == "1"
+    self._vision_signs_sm = (
+      messaging.SubMaster(["nixpilotVisionSigns"], ignore_alive=["nixpilotVisionSigns"], ignore_valid=["nixpilotVisionSigns"])
+      if self._vision_slc_enabled else None
+    )
 
   def update(self, sm):
     v_ego = sm['carState'].vEgo
@@ -66,6 +72,12 @@ class LongitudinalPlanner:
     if sm['controlsState'].forceDecel:
       v_cruise = 0.0
       a_cruise_min = A_FORCE_DECEL_MIN
+    elif self._vision_signs_sm is not None:
+      self._vision_signs_sm.update(0)
+      if self._vision_signs_sm.alive.get("nixpilotVisionSigns", False):
+        vs = self._vision_signs_sm["nixpilotVisionSigns"]
+        if vs.active and vs.speedLimitValid and vs.speedLimitMps > 0.0:
+          v_cruise = min(v_cruise, float(vs.speedLimitMps))
 
     long_control_off = sm['controlsState'].longControlState == LongCtrlState.off
 

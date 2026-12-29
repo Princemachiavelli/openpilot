@@ -70,6 +70,8 @@ class UIState:
         "gpsLocationExternal",
         "gpsLocation",
         "navInstruction",
+        "nixpilotVasmState",
+        "nixpilotVisionSigns",
         "carOutput",
         "carControl",
         "vehicleParameters",

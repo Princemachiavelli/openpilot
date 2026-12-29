@@ -68,6 +68,8 @@ _services: dict[str, tuple] = {
   "cabinCameraState": (True, 20., 20),
   "cabinEncodeIdx": (False, 20., 1),
   "driverStateV2": (True, 20., 10),
+  "nixpilotVasmState": (True, 10., 1),
+  "nixpilotVisionSigns": (True, 5., 1),
   "driverMonitoringState": (True, 20., 10),
   "wideRoadEncodeIdx": (False, 20., 1),
   "wideRoadCameraState": (True, 20., 20),
