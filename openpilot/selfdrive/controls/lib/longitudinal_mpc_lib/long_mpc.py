@@ -20,7 +20,7 @@ from casadi import SX, vertcat
 MODEL_NAME = 'long'
 LONG_MPC_DIR = os.path.dirname(os.path.abspath(__file__))
 EXPORT_DIR = os.path.join(LONG_MPC_DIR, "c_generated_code")
-JSON_FILE = os.path.join(LONG_MPC_DIR, "acados_ocp_long.json")
+JSON_FILE = os.path.join(EXPORT_DIR, "acados_ocp_long.json")
 
 LongitudinalPlanSource = log.LongitudinalPlan.LongitudinalPlanSource
 MPC_SOURCES = (LongitudinalPlanSource.lead0, LongitudinalPlanSource.lead1)
@@ -122,12 +122,13 @@ def gen_long_model():
 
 def gen_long_ocp():
   ocp = AcadosOcp()
+  ocp.name = MODEL_NAME
   ocp.model = gen_long_model()
 
   Tf = T_IDXS[-1]
 
   # set dimensions
-  ocp.dims.N = N
+  ocp.solver_options.N_horizon = N
 
   # set cost module
   ocp.cost.cost_type = 'NONLINEAR_LS'
@@ -210,7 +211,8 @@ def gen_long_ocp():
   ocp.solver_options.tf = Tf
   ocp.solver_options.shooting_nodes = T_IDXS
 
-  ocp.code_export_directory = EXPORT_DIR
+  ocp.code_gen_options.code_export_directory = EXPORT_DIR
+  ocp.code_gen_options.json_file = JSON_FILE
   return ocp
 
 
@@ -258,9 +260,9 @@ class LongitudinalMpc:
     # causing issues with the C interface.
     self.solver.cost_set(N, 'W', np.copy(W[:COST_E_DIM, :COST_E_DIM]))
 
-    # Set L2 slack cost on lower bound constraints
+    # Set L2 slack cost on lower bound constraints (stage 0 has fixed x0 and ns_0 = 0)
     Zl = np.array(constraint_cost_weights)
-    for i in range(N):
+    for i in range(1, N):
       self.solver.cost_set(i, 'Zl', Zl)
 
   def set_weights(self, prev_accel_constraint=True, personality=log.LongitudinalPersonality.standard):
@@ -370,7 +372,7 @@ class LongitudinalMpc:
     self.solver.constraints_set(0, "ubx", self.x0)
 
     self.solution_status = self.solver.solve()
-    self.solve_time = float(self.solver.get_stats('time_tot')[0])
+    self.solve_time = float(self.solver.get_stats('time_tot'))
 
     for i in range(N+1):
       self.x_sol[i] = self.solver.get(i, 'x')
@@ -393,4 +395,4 @@ class LongitudinalMpc:
 
 if __name__ == "__main__":
   ocp = gen_long_ocp()
-  AcadosOcpSolver.generate(ocp, json_file=JSON_FILE)
+  AcadosOcpSolver.generate(ocp)
