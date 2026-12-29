@@ -31,10 +31,10 @@ class LongIndicator(Widget):
 
   def _render(self, rect: rl.Rectangle) -> None:
     long = ui_state.has_longitudinal_control
-    dial_alpha, icons_alpha = self._alpha_filter.update(np.array([not long, long]) * self._should_draw).tolist()
+    _, icons_alpha = self._alpha_filter.update(np.array([not long, long]) * self._should_draw).tolist()
+    if icons_alpha < 1e-2:
+      return
     disengaged = self._status.weight(UIStatus.DISENGAGED)
-    dial_rect = rl.Rectangle(rect.x - 2, rect.y, rect.width, rect.height)
-    self._draw_centered(self._txt_speed_dial, dial_rect, 120, (0.9 - (0.9 - DIMMED_ICON_ALPHA) * disengaged) * dial_alpha)
 
     live = ui_state.started and ui_state.received_since_started('selfdriveState')
     personality = ui_state.sm['selfdriveState'].personality.raw if live else ui_state.personality_param
