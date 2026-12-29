@@ -1,4 +1,5 @@
 """Utilities for reading real time clocks and keeping soft real time constraints."""
+import ctypes
 import gc
 import os
 import sys
@@ -49,6 +50,44 @@ def config_realtime_process(cores: int | list[int], priority: int) -> None:
       os.sched_setscheduler(0, os.SCHED_OTHER, os.sched_param(0))
   c = cores if isinstance(cores, list) else [cores, ]
   set_core_affinity(c)
+  if priority > 0 and os.getenv("NIXPILOT_RT_MEMLOCK") == "1":
+    harden_realtime_memory()
+
+
+def harden_realtime_memory(prefault_stack_kb: int = 128, lock_pages: bool = False) -> dict[str, bool]:
+  """Suppress glibc mmap/trim churn and prefault stack to avoid page faults & TLB shootdowns.
+
+  `lock_pages` defaults to False for Python daemons: on 3.6 GB comma four with 0 swap,
+  mlockall(MCL_CURRENT|MCL_FUTURE) across modeld/fused_controlsd/plannerd pins ~775 MB
+  unevictable (89% RAM used), starving page cache and tripping openpilot's 90% Low Memory Alert.
+  """
+  status = {"mallopt": False, "mlockall": False, "prefault": False}
+  if sys.platform != "linux":
+    return status
+  try:
+    libc = ctypes.CDLL(None, use_errno=True)
+    # glibc mallopt constants: M_TRIM_THRESHOLD=-1, M_TOP_PAD=-2, M_MMAP_THRESHOLD=-3
+    if hasattr(libc, "mallopt"):
+      libc.mallopt.argtypes = [ctypes.c_int, ctypes.c_int]
+      libc.mallopt.restype = ctypes.c_int
+      ok_trim = libc.mallopt(-1, -1) != 0
+      ok_pad = libc.mallopt(-2, 1024 * 1024) != 0
+      ok_mmap = libc.mallopt(-3, 256 * 1024) != 0
+      status["mallopt"] = ok_trim and ok_pad and ok_mmap
+    # Linux mlockall(MCL_CURRENT=1 | MCL_FUTURE=2) — opt-in only (used by tiny C++ pandad, not Python)
+    if lock_pages and hasattr(libc, "mlockall"):
+      libc.mlockall.argtypes = [ctypes.c_int]
+      libc.mlockall.restype = ctypes.c_int
+      status["mlockall"] = libc.mlockall(1 | 2) == 0
+  except OSError:
+    pass
+
+  if prefault_stack_kb > 0:
+    buf = bytearray(prefault_stack_kb * 1024)
+    for off in range(0, len(buf), 4096):
+      buf[off] = 1
+    status["prefault"] = True
+  return status
 
 
 class Ratekeeper:

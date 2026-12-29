@@ -50,6 +50,7 @@ from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_drivi
 from functools import partial
 from openpilot.selfdrive.modeld.blendful import Blendful, BlendfulConfig, apply_camera_offset, camera_offset_from_env, get_v_horizon
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
+from openpilot.selfdrive.modeld.gpu_tdma import ModelGpuTdma
 from openpilot.selfdrive.modeld.helpers import chestnut_present, chestnut_compiled, load_model, model_path, wait_for_chestnut
 
 SEND_RAW_PRED = os.getenv('SEND_RAW_PRED')
@@ -323,6 +324,11 @@ class ModelState:
     self._import_dmabuf = None
     self._last_valid_outputs: dict[str, np.ndarray] | None = None
     self._nonfinite_count = 0
+    self._gpu_tdma = (ModelGpuTdma.open_default()
+                      if (os.getenv('NIXPILOT_DM_PHASE_LOCK') == '1' or os.getenv('NIXPILOT_DM_GPU_CHUNKED') == '1')
+                      else None)
+    if self._gpu_tdma is not None:
+      self._gpu_tdma.reset_idle()
     if self.fused:
       self._supports_from_blob = hasattr(getattr(Device[self.model_device], 'iface', None), 'map')
       try:
@@ -439,19 +445,26 @@ class ModelState:
     self.npy['traffic_convention'][:] = inputs['traffic_convention']
     self.npy['action_t'][:] = inputs['action_t']
 
-    self.copy_inputs()
-    if self.fused:
-      self.input_queues['old_img'] = self._img_ring[self._img_ring_idx]
-      self.outputs['warped_img'] = self._img_ring[(self._img_ring_idx + 4) % 5]
-      self.run_model(output_buffers=self.outputs, **self.input_queues)
-    else:
-      self.input_queues['new_img'] = self.run_warp(**self.warp_inputs)
-      self.run_model(output_buffers=self.outputs, **self.input_queues)
-    if self.chestnut and (err := Device[cast(str, self.outputs['outputs'].device)].error_state.host.view(fmt='q')[0]):
-      raise RuntimeError(f"chestnut failed with {err}")
-    if after_enqueue is not None:
-      after_enqueue()
-    model_output = self.copy_outputs().numpy()[0]
+    tdma = self._gpu_tdma
+    if tdma is not None:
+      tdma.mark_gpu_busy()
+    try:
+      self.copy_inputs()
+      if self.fused:
+        self.input_queues['old_img'] = self._img_ring[self._img_ring_idx]
+        self.outputs['warped_img'] = self._img_ring[(self._img_ring_idx + 4) % 5]
+        self.run_model(output_buffers=self.outputs, **self.input_queues)
+      else:
+        self.input_queues['new_img'] = self.run_warp(**self.warp_inputs)
+        self.run_model(output_buffers=self.outputs, **self.input_queues)
+      if self.chestnut and (err := Device[cast(str, self.outputs['outputs'].device)].error_state.host.view(fmt='q')[0]):
+        raise RuntimeError(f"chestnut failed with {err}")
+      if after_enqueue is not None:
+        after_enqueue()
+      model_output = self.copy_outputs().numpy()[0]
+    finally:
+      if tdma is not None:
+        tdma.mark_gpu_idle()
     if not np.all(np.isfinite(model_output)):
       if self.chestnut:
         raise RuntimeError("model output not finite")
