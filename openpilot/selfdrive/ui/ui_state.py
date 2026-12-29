@@ -75,6 +75,7 @@ class UIState:
         "vehicleParameters",
         "testJoystick",
         "rawAudioData",
+        "mapdOut",
       ]
     )
 

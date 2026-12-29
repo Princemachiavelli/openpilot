@@ -58,6 +58,11 @@ class HudRenderer(Widget):
     self.set_speed: float = SET_SPEED_NA
     self.speed: float = 0.0
     self.v_ego_cluster_seen: bool = False
+    self._mapd_speed_limit: float = 0.0
+    self._mapd_next_limit: float = 0.0
+    self._mapd_next_limit_dist: float = 0.0
+    self._mapd_curve_speed: float = 0.0
+    self._mapd_road_name: str = ''
 
     self._font_semi_bold: rl.Font = gui_app.font(FontWeight.SEMI_BOLD)
     self._font_bold: rl.Font = gui_app.font(FontWeight.BOLD)
@@ -87,6 +92,27 @@ class HudRenderer(Widget):
     speed_conversion = CV.MS_TO_KPH if ui_state.is_metric else CV.MS_TO_MPH
     self.speed = max(0.0, v_ego * speed_conversion)
 
+    if ui_state.received_since_started("mapdOut") and sm.alive["mapdOut"]:
+      mapd = sm["mapdOut"]
+      if mapd.tileLoaded:
+        self._mapd_speed_limit = float(mapd.speedLimit) * speed_conversion if mapd.speedLimit > 0 else 0.0
+        self._mapd_next_limit = float(mapd.nextSpeedLimit) * speed_conversion if mapd.nextSpeedLimit > 0 else 0.0
+        self._mapd_next_limit_dist = float(mapd.nextSpeedLimitDistance) if mapd.nextSpeedLimitDistance > 0 else 0.0
+        self._mapd_curve_speed = float(mapd.mapCurveSpeed) * speed_conversion if mapd.mapCurveSpeed > 0 else 0.0
+        self._mapd_road_name = str(mapd.roadName or mapd.wayName or "")
+      else:
+        self._mapd_speed_limit = 0.0
+        self._mapd_next_limit = 0.0
+        self._mapd_next_limit_dist = 0.0
+        self._mapd_curve_speed = 0.0
+        self._mapd_road_name = ""
+    else:
+      self._mapd_speed_limit = 0.0
+      self._mapd_next_limit = 0.0
+      self._mapd_next_limit_dist = 0.0
+      self._mapd_curve_speed = 0.0
+      self._mapd_road_name = ""
+
   def _render(self, rect: rl.Rectangle) -> None:
     """Render HUD elements to the screen."""
     # Draw the header background
@@ -103,6 +129,7 @@ class HudRenderer(Widget):
       self._draw_set_speed(rect)
 
     self._draw_current_speed(rect)
+    self._draw_mapd_hud(rect)
 
   def _draw_set_speed(self, rect: rl.Rectangle) -> None:
     """Draw the MAX speed indicator box."""
@@ -158,3 +185,56 @@ class HudRenderer(Widget):
     unit_text_size = measure_text_cached(self._font_medium, unit_text, FONT_SIZES.speed_unit)
     unit_pos = rl.Vector2(rect.x + rect.width / 2 - unit_text_size.x / 2, 290 - unit_text_size.y / 2)
     rl.draw_text_ex(self._font_medium, unit_text, unit_pos, FONT_SIZES.speed_unit, 0, COLORS.WHITE_TRANSLUCENT)
+
+  def _draw_mapd_hud(self, rect: rl.Rectangle) -> None:
+    sign_w, sign_h = 150, 180
+    sx = rect.x + rect.width - sign_w - 60
+    sy = rect.y + 45
+
+    if self._mapd_speed_limit > 0.5:
+      over = self.speed > self._mapd_speed_limit + 5.0
+      bg = rl.Color(255, 240, 210, 235) if over else rl.Color(245, 245, 245, 235)
+      border = rl.Color(235, 90, 20, 255) if over else rl.Color(25, 25, 25, 255)
+      sign_rect = rl.Rectangle(sx, sy, sign_w, sign_h)
+      rl.draw_rectangle_rounded(sign_rect, 0.18, 10, bg)
+      rl.draw_rectangle_rounded_lines_ex(sign_rect, 0.18, 10, 6, border)
+      hdr = "LIMIT"
+      hdr_sz = measure_text_cached(self._font_semi_bold, hdr, 32)
+      rl.draw_text_ex(self._font_semi_bold, hdr, rl.Vector2(sx + (sign_w - hdr_sz.x) / 2, sy + 18), 32, 0, rl.Color(30, 30, 30, 255))
+      val = str(round(self._mapd_speed_limit))
+      val_sz = measure_text_cached(self._font_bold, val, 84)
+      rl.draw_text_ex(self._font_bold, val, rl.Vector2(sx + (sign_w - val_sz.x) / 2, sy + 64), 84, 0, rl.Color(15, 15, 15, 255))
+
+      if self._mapd_next_limit > 0.5 and abs(self._mapd_next_limit - self._mapd_speed_limit) >= 3.0 and 0.0 < self._mapd_next_limit_dist < 300.0:
+        nw, nh = 120, 128
+        nx, ny = sx - nw - 16, sy + 26
+        dropping = self._mapd_next_limit < self._mapd_speed_limit
+        nborder = rl.Color(245, 155, 25, 255) if dropping else rl.Color(90, 180, 255, 255)
+        nrect = rl.Rectangle(nx, ny, nw, nh)
+        rl.draw_rectangle_rounded(nrect, 0.22, 10, rl.Color(20, 20, 20, 195))
+        rl.draw_rectangle_rounded_lines_ex(nrect, 0.22, 10, 4, nborder)
+        nhdr = "NEXT"
+        nhdr_sz = measure_text_cached(self._font_semi_bold, nhdr, 26)
+        rl.draw_text_ex(self._font_semi_bold, nhdr, rl.Vector2(nx + (nw - nhdr_sz.x) / 2, ny + 12), 26, 0, nborder)
+        nval = str(round(self._mapd_next_limit))
+        nval_sz = measure_text_cached(self._font_bold, nval, 60)
+        rl.draw_text_ex(self._font_bold, nval, rl.Vector2(nx + (nw - nval_sz.x) / 2, ny + 48), 60, 0, rl.Color(255, 255, 255, 240))
+
+    ref_speed = self._mapd_speed_limit if self._mapd_speed_limit > 0.5 else self.speed
+    if self._mapd_curve_speed > 0.5 and self._mapd_curve_speed < ref_speed - 4.0:
+      clabel = f"CURVE {round(self._mapd_curve_speed)}"
+      csz = measure_text_cached(self._font_bold, clabel, 32)
+      cw, ch = max(sign_w, csz.x + 28), 54
+      cx = rect.x + rect.width - cw - 60
+      cy = sy + (sign_h + 14 if self._mapd_speed_limit > 0.5 else 0)
+      rl.draw_rectangle_rounded(rl.Rectangle(cx, cy, cw, ch), 0.35, 10, rl.Color(245, 185, 25, 235))
+      rl.draw_text_ex(self._font_bold, clabel, rl.Vector2(cx + (cw - csz.x) / 2, cy + 10), 32, 0, rl.Color(20, 20, 20, 255))
+
+    if self._mapd_road_name:
+      label = self._mapd_road_name[:36]
+      sz = measure_text_cached(self._font_semi_bold, label, 36)
+      pw, ph = sz.x + 36, 52
+      px = rect.x + (rect.width - pw) / 2
+      py = rect.y + rect.height - ph - 24
+      rl.draw_rectangle_rounded(rl.Rectangle(px, py, pw, ph), 0.45, 10, rl.Color(0, 0, 0, 166))
+      rl.draw_text_ex(self._font_semi_bold, label, rl.Vector2(px + 18, py + 8), 36, 0, rl.Color(255, 255, 255, 230))
