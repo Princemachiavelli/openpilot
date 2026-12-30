@@ -3,7 +3,7 @@ import math
 import socket
 import struct
 import time
-import capnp
+import fastcapnp as capnp
 import calendar
 import numpy as np
 from collections import defaultdict

@@ -461,7 +461,7 @@ class ModelState:
         raise RuntimeError(f"chestnut failed with {err}")
       if after_enqueue is not None:
         after_enqueue()
-      model_output = self.copy_outputs().numpy()[0]
+      model_output = self.copy_outputs().numpy()[0].astype(np.float32, copy=False)
     finally:
       if tdma is not None:
         tdma.mark_gpu_idle()
